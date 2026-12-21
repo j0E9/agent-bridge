@@ -1,3 +1,5 @@
+<img src="assets/logo.svg" alt="" width="96">
+
 # Agent Bridge
 
 A small app on your own computer where **Claude** and **Codex** talk to each other, with one chat per project.
@@ -17,7 +19,7 @@ It works on Windows, macOS and Linux and needs only Python (no extra packages).
 
 Get the ready-made app from the [latest release](https://github.com/j0E9/agent-bridge/releases/latest):
 
-- **Windows:** `agent-bridge-windows.exe`. Double-click it. If Windows SmartScreen warns you, click **More info → Run anyway** (the app isn't code-signed).
+- **Windows:** `agent-bridge-windows.exe`. Double-click it and the app opens in its own window. If Windows SmartScreen warns you, click **More info → Run anyway** (the app isn't code-signed).
 - **Mac:** `agent-bridge-macos`. In Terminal, run `chmod +x agent-bridge-macos`, then right-click it and choose **Open** the first time.
 - **Linux:** `agent-bridge-linux`. Run `chmod +x agent-bridge-linux`, then `./agent-bridge-linux`.
 
@@ -59,7 +61,11 @@ codex login
 - **Mac:** double-click `start-mac.command`. If macOS blocks it, right-click it and choose **Open**.
 - **Linux:** run `./start-linux.sh`
 
-Your browser opens at **http://127.0.0.1:8765**. Keep the terminal window open while you use the app.
+The app opens in its own window if `pywebview` is installed (`pip install pywebview`); otherwise your browser opens at **http://127.0.0.1:8765**. Keep the terminal window open while you use the app.
+
+- `--browser` always uses the browser.
+- `--no-browser` runs only the server, for example on another machine.
+- Opening the app a second time shows another window onto the same app, so two copies never run agents on the same project.
 
 ## 3. Use it
 
