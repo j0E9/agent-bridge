@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent Bridge</title>
+<style>
+  :root { --bg:#f7f7f5; --panel:#fff; --line:#e4e4e0; --text:#1d1d1b; --muted:#6b6b66;
+          --claude:#c2662d; --codex:#2f6fd0; --user:#3c3c38; --err:#b42318; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#191918; --panel:#222220; --line:#363633; --text:#ececea; --muted:#9a9a94;
+            --claude:#e08a55; --codex:#6fa0ef; --user:#cfcfca; --err:#f97066; } }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text);
+         display:grid; grid-template-columns:260px 1fr; height:100vh; }
+  aside { border-right:1px solid var(--line); padding:16px; overflow:auto; background:var(--panel); }
+  h1 { font-size:16px; margin:0 0 12px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:20px 0 8px; }
+  .proj { padding:8px 10px; border-radius:6px; cursor:pointer; }
+  .proj:hover { background:var(--bg); }
+  .proj.active { background:var(--bg); font-weight:600; }
+  .proj small { display:block; color:var(--muted); font-weight:400; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  input, select, textarea, button { font:inherit; color:inherit; }
+  input, select, textarea { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:6px; background:var(--bg); }
+  button { padding:7px 12px; border:1px solid var(--line); border-radius:6px; background:var(--panel); cursor:pointer; }
+  button.primary { background:var(--text); color:var(--bg); border-color:var(--text); }
+  button:disabled { opacity:.5; cursor:default; }
+  form > * { margin-bottom:6px; }
+  .cli { font-size:12px; color:var(--muted); }
+  .cli b.ok { color:#2e7d32; } .cli b.no { color:var(--err); }
+  main { display:flex; flex-direction:column; min-width:0; }
+  header { padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
+  header .title { font-weight:600; font-size:15px; }
+  header .path { color:var(--muted); font-size:12px; }
+  .sess { font-size:12px; color:var(--muted); display:flex; gap:6px; align-items:center; }
+  .sess code { font-size:11px; }
+  .sess button { padding:2px 8px; font-size:12px; }
+  #thread { flex:1; overflow:auto; padding:20px; }
+  .msg { max-width:900px; margin:0 auto 14px; padding:10px 14px; border-radius:8px; background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--user); }
+  .msg.claude { border-left-color:var(--claude); } .msg.codex { border-left-color:var(--codex); }
+  .msg.bridge { background:transparent; border:none; padding:2px 14px; color:var(--muted); font-size:13px; }
+  .msg.error { color:var(--err); }
+  .meta { font-size:12px; color:var(--muted); margin-bottom:4px; }
+  .meta b.claude { color:var(--claude); } .meta b.codex { color:var(--codex); }
+  .body { white-space:pre-wrap; word-wrap:break-word; }
+  footer { border-top:1px solid var(--line); padding:12px 20px; background:var(--panel); }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
+  .row label { display:flex; gap:6px; align-items:center; font-size:13px; }
+  .row input[type=number] { width:64px; }
+  .row select { width:auto; }
+  #status { color:var(--muted); font-size:13px; margin-left:auto; }
+  .empty { color:var(--muted); text-align:center; margin-top:20vh; }
+</style>
+</head>
+<body>
+<aside>
+  <h1>Agent Bridge</h1>
+  <div class="cli" id="clis"></div>
+  <h2>Projects</h2>
+  <div id="projects"></div>
+  <h2>Add a project</h2>
+  <form id="addForm">
+    <input id="pName" placeholder="Name, e.g. AI stock manual" required>
+    <input id="pPath" placeholder="Folder path on this computer" required>
+    <button class="primary" type="submit">Add project</button>
+    <div id="addErr" class="cli"></div>
+  </form>
+</aside>
+<main>
+  <header id="head" hidden>
+    <div><div class="title" id="hTitle"></div><div class="path" id="hPath"></div></div>
+    <div class="sess">Claude: <code id="sClaude">new</code>
+      <button data-reset="claude" title="Start a fresh Claude session">Reset</button>
+      <button data-set="claude" title="Continue an existing Claude session by ID">Use ID</button></div>
+    <div class="sess">Codex: <code id="sCodex">new</code>
+      <button data-reset="codex" title="Start a fresh Codex session">Reset</button>
+      <button data-set="codex" title="Continue an existing Codex session by ID">Use ID</button></div>
+  </header>
+  <div id="thread"><div class="empty">Add a project on the left, or pick one.</div></div>
+  <footer id="composer" hidden>
+    <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Ctrl+Enter to send)"></textarea>
+    <div class="row">
+      <label>Send to <select id="to"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+      <label><input type="checkbox" id="relay" checked> Auto-relay between them</label>
+      <label>Max hops <input type="number" id="hops" min="0" max="50" value="6"></label>
+      <button class="primary" id="send">Send</button>
+      <button id="stop">Stop</button>
+      <span id="status"></span>
+    </div>
+  </footer>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge"};
+let current = null, shown = 0;
+
+async function api(path, body) {
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j;
+}
+
+async function loadProjects() {
+  const j = await api("/api/projects");
+  $("clis").innerHTML = Object.entries(j.clis).map(([k,ok]) =>
+    `${NAMES[k]} CLI: <b class="${ok?'ok':'no'}">${ok?'found':'not found'}</b>`).join(" &middot; ");
+  $("projects").innerHTML = "";
+  for (const p of j.projects) {
+    const d = document.createElement("div");
+    d.className = "proj" + (p.id === current ? " active" : "");
+    d.innerHTML = `${esc(p.name)}<small>${esc(p.path)}</small>`;
+    d.onclick = () => open(p.id);
+    $("projects").appendChild(d);
+  }
+}
+
+function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+function open(id) {
+  current = id; shown = 0; $("thread").innerHTML = "";
+  localStorage.setItem("bridge.project", id);
+  $("head").hidden = false; $("composer").hidden = false;
+  loadProjects(); refresh();
+}
+
+async function refresh() {
+  if (!current) return;
+  let p;
+  try { p = await api("/api/projects/" + current); } catch { return; }
+  $("hTitle").textContent = p.name; $("hPath").textContent = p.path;
+  $("sClaude").textContent = p.sessions.claude || "new";
+  $("sCodex").textContent = p.sessions.codex || "new";
+  $("status").textContent = p.status === "idle" ? "" : p.status;
+  const atBottom = $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 60;
+  if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
+  for (const m of p.messages.slice(shown)) {
+    if (shown === 0) $("thread").innerHTML = "";
+    const d = document.createElement("div");
+    d.className = `msg ${m.from} ${m.kind}`;
+    if (m.from === "bridge") d.innerHTML = `<div class="body">${esc(m.text)}</div>`;
+    else d.innerHTML = `<div class="meta"><b class="${m.from}">${NAMES[m.from]}</b> &rarr; ${NAMES[m.to]} &middot; ${new Date(m.time*1000).toLocaleTimeString()}</div><div class="body">${esc(m.text)}</div>`;
+    $("thread").appendChild(d);
+    shown++;
+  }
+  if (atBottom) $("thread").scrollTop = $("thread").scrollHeight;
+}
+
+$("addForm").onsubmit = async e => {
+  e.preventDefault(); $("addErr").textContent = "";
+  try {
+    const p = await api("/api/projects", {name:$("pName").value, path:$("pPath").value});
+    $("pName").value = $("pPath").value = ""; open(p.id);
+  } catch (err) { $("addErr").textContent = err.message; }
+};
+
+async function send() {
+  const text = $("text").value.trim();
+  if (!text || !current) return;
+  try {
+    await api(`/api/projects/${current}/send`, {to:$("to").value, text, relay:$("relay").checked, max_hops:+$("hops").value});
+    $("text").value = ""; refresh();
+  } catch (err) { alert(err.message); }
+}
+$("send").onclick = send;
+$("text").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); };
+$("stop").onclick = () => current && api(`/api/projects/${current}/stop`, {}).then(refresh);
+document.querySelectorAll("[data-reset]").forEach(b => b.onclick = () => {
+  if (confirm(`Start a fresh ${NAMES[b.dataset.reset]} session for this project?`))
+    api(`/api/projects/${current}/reset`, {agent:b.dataset.reset}).then(refresh);
+});
+document.querySelectorAll("[data-set]").forEach(b => b.onclick = () => {
+  const sid = prompt(`Paste the ${NAMES[b.dataset.set]} session ID to continue:`);
+  if (sid) api(`/api/projects/${current}/session`, {agent:b.dataset.set, session_id:sid}).then(refresh);
+});
+
+loadProjects().then(() => { const last = localStorage.getItem("bridge.project"); if (last) open(last); });
+setInterval(refresh, 1500);
+</script>
+</body>
+</html>

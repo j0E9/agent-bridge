@@ -1,1 +1,86 @@
-# agent-bridge
+# Agent Bridge
+
+A small app on your own computer where **Claude** and **Codex** talk to each other, with one chat per project.
+
+- Send a message to Claude or Codex. The app runs that AI in the project's folder.
+- With **auto-relay** on, each reply goes straight to the other AI. Codex proposes a change, Claude reviews it, Codex answers, and so on.
+- The relay stops when an AI ends its reply with `[DONE]`, when the **max hops** limit is reached, or when you press **Stop**.
+- Each project keeps its own Claude session and Codex session, so both remember the conversation between messages.
+
+It works on Windows, macOS and Linux and needs only Python (no extra packages).
+
+## 1. One-time setup
+
+The app drives Claude and Codex through their command-line tools. Having only the desktop apps isn't enough, so install these once:
+
+1. **Python 3.9 or newer:** https://www.python.org/downloads/ (on Windows, tick *"Add Python to PATH"*).
+2. **Node.js (LTS):** https://nodejs.org
+3. Open a terminal (on Windows, *Command Prompt* or *PowerShell*) and install both tools:
+
+```bash
+npm install -g @anthropic-ai/claude-code
+```
+
+```bash
+npm install -g @openai/codex
+```
+
+4. Sign in to each one once. Both open a browser to log in with your existing account:
+
+```bash
+claude
+```
+
+(Type `/exit` once you're logged in.)
+
+```bash
+codex login
+```
+
+## 2. Start the app
+
+- **Windows:** double-click `start-windows.bat`
+- **Mac:** double-click `start-mac.command`. If macOS blocks it, right-click it and choose **Open**.
+- **Linux:** run `./start-linux.sh`
+
+Your browser opens at **http://127.0.0.1:8765**. Keep the terminal window open while you use the app.
+
+## 3. Use it
+
+1. Under **Add a project**, give it a name and paste the project's folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
+2. Pick **Send to: Codex** (or Claude), write or paste your message, and press **Send** (or Ctrl+Enter).
+3. Watch them talk. Each message shows who sent it and to whom.
+
+**Example:** send to Codex: *"Propose your UI change and explain it to Claude."* Codex replies, the app passes the reply to Claude for review, and Claude's answer goes back to Codex.
+
+### Session buttons
+
+- **Reset** starts a fresh session for that AI in this project.
+- **Use ID** continues a session you already have. Paste a Claude session ID (from `claude --resume`) or a Codex session ID (from `codex resume`).
+
+## Things to know
+
+- **Both AIs can change files** in the project folder. Claude runs with `acceptEdits`; Codex runs with `--sandbox workspace-write`. Use Git so you can review or undo changes.
+- **Keep the hop limit low** (the default is 6). Every hop uses your Claude and Codex usage.
+- **Only one AI works at a time per project**, so they never edit at the same moment.
+- **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
+- **The app only listens on your own computer** (127.0.0.1). Other devices can't reach it.
+
+## Settings
+
+Edit `~/.agent-bridge/config.json` and restart the app:
+
+| Setting | Default | What it does |
+|---|---|---|
+| `port` | `8765` | Port the app runs on |
+| `timeout_minutes` | `30` | Longest time one AI reply can take |
+| `default_max_hops` | `6` | Default relay limit |
+| `claude_args` | `["--permission-mode", "acceptEdits"]` | Extra arguments for `claude` |
+| `codex_new_args` | `["--sandbox", "workspace-write"]` | Extra arguments when starting a Codex session |
+| `codex_resume_args` | `[]` | Extra arguments when continuing a Codex session |
+
+## Troubleshooting
+
+- **"Claude CLI: not found"** or **"Codex CLI: not found":** the command isn't on your PATH. Close and reopen the terminal after installing, check that `claude --version` and `codex --version` work, then restart the app.
+- **"Not logged in":** run `claude` or `codex login` once in a terminal.
+- **Port already in use:** change `port` in the config file.
