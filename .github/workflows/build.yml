@@ -19,14 +19,22 @@ jobs:
             asset: agent-bridge-windows.exe
             built: dist/agent-bridge.exe
             sep: ";"
+            # Its own window (Edge WebView2, part of Windows 10/11), no console window.
+            extra: --windowed --icon assets/icon.ico
+            pip: pywebview
           - os: macos-latest
             asset: agent-bridge-macos
             built: dist/agent-bridge
             sep: ":"
+            extra: ""
+            pip: pywebview
           - os: ubuntu-latest
             asset: agent-bridge-linux
             built: dist/agent-bridge
             sep: ":"
+            # pywebview needs GTK or Qt on Linux; the Linux build opens in the browser.
+            extra: ""
+            pip: ""
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -36,8 +44,8 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          pip install pyinstaller
-          pyinstaller --onefile --name agent-bridge --add-data "ui.html${{ matrix.sep }}." bridge.py
+          pip install pyinstaller ${{ matrix.pip }}
+          pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test
         shell: bash

@@ -670,20 +670,87 @@ class Handler(BaseHTTPRequestHandler):
         self.send_json({"error": "not found"}, 404)
 
 
+class Server(ThreadingHTTPServer):
+    # On Windows, address reuse lets a second server bind a port that is already in use.
+    allow_reuse_address = sys.platform != "win32"
+    daemon_threads = True
+
+
+def stop_all_agents():
+    with WORKERS_LOCK:
+        workers = list(WORKERS.values())
+    for w in workers:
+        w.stop()
+
+
+def already_running(url):
+    from urllib.request import urlopen
+    try:
+        with urlopen(url + "/api/projects", timeout=2) as r:
+            return "projects" in json.loads(r.read().decode("utf-8"))
+    except Exception:
+        return False
+
+
+def open_window(url):
+    """Show the app in its own desktop window. Returns False if pywebview isn't available."""
+    try:
+        import webview
+    except ImportError:
+        return False
+    storage = HOME / "window"
+    storage.mkdir(parents=True, exist_ok=True)
+    webview.create_window("Agent Bridge", url, width=1280, height=860, min_size=(760, 520))
+    # private_mode=False keeps the last opened project between launches.
+    webview.start(private_mode=False, storage_path=str(storage))
+    return True  # the window was closed
+
+
 def main():
+    """Usage: bridge.py [--browser | --no-browser]
+    Default: open the app in its own window (needs pywebview), else in the browser.
+    --browser: always use the browser.  --no-browser: run the server only."""
     host, port = CONFIG["host"], int(CONFIG["port"])
-    server = ThreadingHTTPServer((host, port), Handler)
+    headless = "--no-browser" in sys.argv
+    window = not headless and "--browser" not in sys.argv
+    try:
+        server = Server((host, port), Handler)
+    except OSError:
+        if not window:
+            raise
+        url = f"http://{host}:{port}"
+        if already_running(url):
+            # Agent Bridge is already open: show another window onto it rather than
+            # starting a second server that would run agents on the same projects.
+            if open_window(url):
+                return
+            webbrowser.open(url)
+            return
+        server = Server((host, 0), Handler)  # port used by something else: pick a free one
+        port = server.server_address[1]
     url = f"http://{host}:{port}"
     print(f"Agent Bridge is running at {url}  (data in {HOME})")
-    print("Press Ctrl+C to stop.")
     for k in AGENTS:
         if not shutil.which(k):
             print(f"Note: `{k}` command not found yet. See README.md to install it.")
-    if "--no-browser" not in sys.argv:
+
+    if window:
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        if open_window(url):
+            stop_all_agents()
+            server.shutdown()
+            return
+        print("Tip: run `pip install pywebview` to use Agent Bridge in its own window.")
+        server.shutdown()
+        server = Server((host, port), Handler)  # serve again in the foreground below
+
+    print("Press Ctrl+C to stop.")
+    if not headless:
         threading.Timer(1.0, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
+        stop_all_agents()
         print("\nBye.")
 
 
