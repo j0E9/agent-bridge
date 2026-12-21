@@ -4,7 +4,11 @@ A small app on your own computer where **Claude** and **Codex** talk to each oth
 
 - Send a message to Claude or Codex. The app runs that AI in the project's folder.
 - With **auto-relay** on, each reply goes straight to the other AI. Codex proposes a change, Claude reviews it, Codex answers, and so on.
-- The relay stops when an AI ends its reply with `[DONE]`, when the **max hops** limit is reached, or when you press **Stop**.
+- Pick a **mode** for each message:
+  - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), the other checks the work before the relay stops.
+  - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
+- If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
+- The relay also stops when the **max hops** limit is reached (20 in Build, 6 in Discuss) or when you press **Stop**.
 - Each project keeps its own Claude session and Codex session, so both remember the conversation between messages.
 
 It works on Windows, macOS and Linux and needs only Python (no extra packages).
@@ -73,7 +77,7 @@ Your browser opens at **http://127.0.0.1:8765**. Keep the terminal window open w
 ## Things to know
 
 - **Both AIs can change files** in the project folder. Claude runs with `acceptEdits`; Codex runs with `--sandbox workspace-write`. Use Git so you can review or undo changes.
-- **Keep the hop limit low** (the default is 6). Every hop uses your Claude and Codex usage.
+- **Every hop uses your Claude and Codex usage.** Lower the hop limit if you want to keep usage down.
 - **Only one AI works at a time per project**, so they never edit at the same moment.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
 - **The app only listens on your own computer** (127.0.0.1). Other devices can't reach it.

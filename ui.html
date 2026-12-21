@@ -66,6 +66,8 @@
   .meta { display:flex; gap:6px; align-items:center; }
   .meta .chip { font-size:11px; padding:0 7px; border-radius:10px; border:1px solid var(--line); }
   .meta .copy { margin-left:auto; padding:1px 8px; font-size:11px; }
+  .msg.question { box-shadow:0 0 0 2px #e0a800 inset; }
+  .meta .chip.ask { background:#e0a800; color:#1d1d1b; border-color:#e0a800; font-weight:600; }
   footer { border-top:1px solid var(--line); padding:12px 20px; background:var(--panel); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
   .row label { display:flex; gap:6px; align-items:center; font-size:13px; }
@@ -105,9 +107,11 @@
   <footer id="composer" hidden>
     <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Ctrl+Enter to send)"></textarea>
     <div class="row">
+      <label title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
+        <select id="mode"><option value="build">Build together</option><option value="discuss">Discuss only</option></select></label>
       <label>Send to <select id="to"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
       <label><input type="checkbox" id="relay" checked> Auto-relay between them</label>
-      <label>Max hops <input type="number" id="hops" min="0" max="50" value="6"></label>
+      <label>Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
       <button class="primary" id="send">Send</button>
       <button id="stop">Stop</button>
       <span id="status"></span>
@@ -117,7 +121,8 @@
 <script>
 const $ = id => document.getElementById(id);
 const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge"};
-let current = null, shown = 0;
+let current = null, shown = 0, asked = null;
+const HOPS = {build: 20, discuss: 6};
 
 async function api(path, body) {
   const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
@@ -239,15 +244,17 @@ function renderMessage(m) {
   let text = m.text;
   const done = /\[DONE\]\s*$/.test(text);
   if (done) text = text.replace(/\s*\[DONE\]\s*$/, "");
+  const ask = m.kind === "question";
+  if (ask) text = text.replace(/\[ASK USER\]/, "\n\n---\n**Question for you:**");
   const agent = m.from !== "user";
   d.innerHTML = `<div class="meta"><b class="${m.from}">${NAMES[m.from]}</b> &rarr; ${NAMES[m.to]} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
-    (done ? ` <span class="chip">done</span>` : "") +
+    (done ? ` <span class="chip">done</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
     `<div class="body${agent ? " md" : ""}">${agent ? md(text) : esc(text)}</div>`;
   d.querySelector(".copy").onclick = e => {
     navigator.clipboard.writeText(m.text).then(() => { e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1200); });
   };
-  if (text.length > LONG) {
+  if (text.length > LONG && !ask) {
     const body = d.querySelector(".body"), btn = document.createElement("button");
     body.classList.add("long"); btn.className = "more"; btn.textContent = "Show full message";
     btn.onclick = () => { const folded = body.classList.toggle("long"); btn.textContent = folded ? "Show full message" : "Show less"; };
@@ -273,11 +280,20 @@ async function refresh() {
   $("status").textContent = p.status === "idle" ? "" : p.status;
   const atBottom = $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 60;
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
+  const fresh = shown === 0;
+  if (fresh) { $("mode").value = p.mode || "build"; $("hops").value = HOPS[$("mode").value]; }
   for (const m of p.messages.slice(shown)) {
     if (shown === 0) $("thread").innerHTML = "";
     $("thread").appendChild(renderMessage(m));
     shown++;
   }
+  // When an agent is waiting on the user, point the reply box at that agent.
+  const lastAgent = [...p.messages].reverse().find(m => m.from !== "bridge");
+  const waiting = lastAgent && lastAgent.kind === "question" && p.status === "idle";
+  if (waiting && lastAgent.from !== asked) { $("to").value = lastAgent.from; }
+  asked = waiting ? lastAgent.from : null;
+  $("text").placeholder = waiting ? `Answer ${NAMES[lastAgent.from]}'s question... (Ctrl+Enter to send)`
+                                  : "Write a message, or paste a proposal... (Ctrl+Enter to send)";
   if (atBottom) $("thread").scrollTop = $("thread").scrollHeight;
 }
 
@@ -293,11 +309,12 @@ async function send() {
   const text = $("text").value.trim();
   if (!text || !current) return;
   try {
-    await api(`/api/projects/${current}/send`, {to:$("to").value, text, relay:$("relay").checked, max_hops:+$("hops").value});
+    await api(`/api/projects/${current}/send`, {to:$("to").value, text, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
     $("text").value = ""; refresh();
   } catch (err) { alert(err.message); }
 }
 $("send").onclick = send;
+$("mode").onchange = () => { $("hops").value = HOPS[$("mode").value]; };
 $("text").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); };
 $("stop").onclick = () => current && api(`/api/projects/${current}/stop`, {}).then(refresh);
 document.querySelectorAll("[data-reset]").forEach(b => b.onclick = () => {

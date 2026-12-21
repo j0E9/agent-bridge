@@ -44,6 +44,8 @@ DEFAULT_CONFIG = {
 AGENTS = {"claude": "Claude", "codex": "Codex"}
 OTHER = {"claude": "codex", "codex": "claude"}
 DONE_MARK = "[DONE]"
+ASK_MARK = "[ASK USER]"
+MODES = ("build", "discuss")
 
 PREAMBLE = """You are {me}, working on the project "{project}" in the folder {path}.
 You are collaborating with {other} (another AI coding agent) and the user through Agent Bridge.
@@ -52,8 +54,41 @@ How it works:
 - Your reply is shown to the user and, when auto-relay is on, sent to {other}.
 - Keep replies focused: say what you did or propose, which files you changed, and what you need from {other}.
 - Don't edit files {other} says it is editing; agree who edits what first.
-- When you need nothing more from {other}, end your reply with the line {done}.
+- Each message also says the mode, Build or Discuss, with its rules. Follow the rules of the latest message.
 """
+
+# Sent with every message so a change of mode takes effect at once.
+MODE_RULES = {
+    "build": (
+        "[Mode: Build] The goal is finished, working code in the project, built together with {other}. "
+        "Split the work with {other} so you never edit the same files, then write the code yourself. "
+        "Run the project's tests or build after your change and say what you ran and the result. "
+        "Review {other}'s latest change (for example with git diff) and fix or report real problems. "
+        "Don't hand a plan to the user and stop: keep building. Make small choices yourself and mention them. "
+        "Only if a decision truly needs the user (money, deleting data, deploying, a real product choice), "
+        "end your reply with the line {ask} followed by one short question; the relay then waits for the user. "
+        "End with the line {done} only when the work is implemented, tested and reviewed."
+    ),
+    "discuss": (
+        "[Mode: Discuss] Discuss and plan with {other}; don't change files unless the user asked you to. "
+        "If you need the user to decide something, end your reply with the line {ask} followed by the question. "
+        "When you need nothing more from {other}, end your reply with the line {done}."
+    ),
+}
+CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
+                "If you agree, reply with a short summary for the user and end with {done}. "
+                "If not, fix it or say exactly what is missing.")
+
+
+def split_ask(reply):
+    """Return (question, reply) when the reply ends with an [ASK USER] question, else (None, reply)."""
+    idx = reply.rfind(ASK_MARK)
+    if idx == -1:
+        return None, reply
+    question = reply[idx + len(ASK_MARK):].strip()
+    if not question or len(question) > 1500:
+        return None, reply
+    return question, reply
 
 STORE_LOCK = threading.Lock()
 
@@ -248,10 +283,10 @@ class ProjectWorker:
         if proc and proc.poll() is None:
             proc.kill()
 
-    def submit(self, target, sender, text, relay, max_hops):
+    def submit(self, target, sender, text, relay, max_hops, mode):
         self.stop_flag.clear()
         self.jobs.put({"target": target, "sender": sender, "text": text,
-                       "relay": relay, "hops_left": max_hops})
+                       "relay": relay, "hops_left": max_hops, "mode": mode})
 
     def loop(self):
         while True:
@@ -275,8 +310,10 @@ class ProjectWorker:
         if p is None:
             return
         first = not p["sessions"].get(target)
+        mode = job.get("mode") if job.get("mode") in MODES else "build"
         who = "the user" if job["sender"] == "user" else AGENTS[job["sender"]]
-        prompt = f"[From {who}]\n{job['text']}"
+        rules = MODE_RULES[mode].format(other=AGENTS[OTHER[target]], done=DONE_MARK, ask=ASK_MARK)
+        prompt = f"{rules}\n\n[From {who}]\n{job['text']}"
         if first:
             pre = PREAMBLE.format(me=AGENTS[target], other=AGENTS[OTHER[target]],
                                   project=p["name"], path=p["path"], done=DONE_MARK)
@@ -292,12 +329,23 @@ class ProjectWorker:
             add_message(self.pid, "bridge", "user", "Stopped.", kind="info")
             return
         other = OTHER[target]
-        done = reply.rstrip().endswith(DONE_MARK)
-        will_relay = job["relay"] and not done and job["hops_left"] > 0
-        add_message(self.pid, target, other if will_relay else "user", reply or "(empty reply)")
+        question, reply = split_ask(reply)
+        done = question is None and reply.rstrip().endswith(DONE_MARK)
+        # In Build mode one agent's [DONE] is checked by the other before the relay stops.
+        confirm = job["relay"] and done and mode == "build" and not job.get("confirming")
+        will_relay = job["relay"] and question is None and (not done or confirm) and job["hops_left"] > 0
+        add_message(self.pid, target, other if will_relay else "user", reply or "(empty reply)",
+                    kind="question" if question else "message")
+        if question:
+            add_message(self.pid, "bridge", "user",
+                        f"{AGENTS[target]} is waiting for your answer. Reply below to continue.", kind="info")
+            return
         if will_relay:
-            self.jobs.put({"target": other, "sender": target, "text": reply,
-                           "relay": True, "hops_left": job["hops_left"] - 1})
+            text = reply
+            if confirm:
+                text = reply + "\n\n" + CONFIRM_DONE.format(who=AGENTS[target], done=DONE_MARK)
+            self.jobs.put({"target": other, "sender": target, "text": text, "relay": True,
+                           "hops_left": job["hops_left"] - 1, "mode": mode, "confirming": confirm})
         elif job["relay"] and not done:
             add_message(self.pid, "bridge", "user",
                         "Hop limit reached, so the relay paused. Send a message to continue.", kind="info")
@@ -394,8 +442,10 @@ class Handler(BaseHTTPRequestHandler):
                     return self.send_json({"error": "Pick Claude or Codex and write a message."}, 400)
                 relay = bool(data.get("relay", True))
                 hops = int(data.get("max_hops") or CONFIG["default_max_hops"])
+                mode = data.get("mode") if data.get("mode") in MODES else "build"
+                update_project(pid, lambda p: p.update({"mode": mode}))
                 add_message(pid, "user", target, text)
-                worker_for(pid).submit(target, "user", text, relay, max(0, min(hops, 50)))
+                worker_for(pid).submit(target, "user", text, relay, max(0, min(hops, 50)), mode)
                 return self.send_json({"ok": True})
             if action == "stop":
                 worker_for(pid).stop()
