@@ -9,6 +9,18 @@ A small app on your own computer where **Claude** and **Codex** talk to each oth
 
 It works on Windows, macOS and Linux and needs only Python (no extra packages).
 
+## Download
+
+Get the ready-made app from the [latest release](https://github.com/j0E9/agent-bridge/releases/latest):
+
+- **Windows:** `agent-bridge-windows.exe`. Double-click it. If Windows SmartScreen warns you, click **More info → Run anyway** (the app isn't code-signed).
+- **Mac:** `agent-bridge-macos`. In Terminal, run `chmod +x agent-bridge-macos`, then right-click it and choose **Open** the first time.
+- **Linux:** `agent-bridge-linux`. Run `chmod +x agent-bridge-linux`, then `./agent-bridge-linux`.
+
+The download doesn't need Python. You still need the Claude and Codex command-line tools from step 1 below, without the Python step.
+
+Prefer running from source? Use the start files described in step 2.
+
 ## 1. One-time setup
 
 The app drives Claude and Codex through their command-line tools. Having only the desktop apps isn't enough, so install these once:

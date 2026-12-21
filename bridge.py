@@ -27,7 +27,8 @@ from urllib.parse import urlparse
 HOME = Path(os.environ.get("AGENT_BRIDGE_HOME", Path.home() / ".agent-bridge"))
 PROJECTS_DIR = HOME / "projects"
 CONFIG_FILE = HOME / "config.json"
-APP_DIR = Path(__file__).resolve().parent
+# When packaged as a single executable (PyInstaller), bundled files live in _MEIPASS.
+APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
