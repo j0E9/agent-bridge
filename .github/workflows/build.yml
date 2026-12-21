@@ -4,9 +4,56 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: agent-bridge-windows.exe
+            built: dist/agent-bridge.exe
+            sep: ";"
+          - os: macos-latest
+            asset: agent-bridge-macos
+            built: dist/agent-bridge
+            sep: ":"
+          - os: ubuntu-latest
+            asset: agent-bridge-linux
+            built: dist/agent-bridge
+            sep: ":"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build
+        shell: bash
+        run: |
+          pip install pyinstaller
+          pyinstaller --onefile --name agent-bridge --add-data "ui.html${{ matrix.sep }}." bridge.py
+          mv "${{ matrix.built }}" "${{ matrix.asset }}"
+      - name: Smoke test
+        shell: bash
+        run: |
+          ./${{ matrix.asset }} --no-browser &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8765/api/projects && break; sleep 1; done
+          curl -fs http://127.0.0.1:8765/ | grep -q "Agent Bridge"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
   release:
-    # Publishes the files to the release named after VERSION (creating it if needed).
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    # Publishes the built files to the release named after VERSION (or the pushed v* tag),
+    # creating the release if needed. Builds that fail are skipped, not fatal.
+    if: ${{ !cancelled() }}
     needs: build
     runs-on: ubuntu-latest
     steps:
@@ -14,8 +61,11 @@ on:
       - id: version
         shell: bash
         run: |
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT";
-          else echo "tag=v$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=v$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/download-artifact@v4
         with:
           path: assets
