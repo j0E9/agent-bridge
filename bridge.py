@@ -372,9 +372,11 @@ class Handler(BaseHTTPRequestHandler):
 
         if parts == ["api", "projects"]:
             name = (data.get("name") or "").strip()
-            path = os.path.abspath(os.path.expanduser((data.get("path") or "").strip()))
+            # Windows "Copy as path" wraps the path in quotes; drop them.
+            raw = (data.get("path") or "").strip().strip('"').strip("'").strip()
+            path = os.path.abspath(os.path.expanduser(raw))
             if not name or not os.path.isdir(path):
-                return self.send_json({"error": "Give a name and a folder that exists."}, 400)
+                return self.send_json({"error": "Give a name and a folder that exists (no quotes needed)."}, 400)
             p = {"id": uuid.uuid4().hex[:12], "name": name, "path": path,
                  "sessions": {"claude": None, "codex": None}, "messages": []}
             with STORE_LOCK:
