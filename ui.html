@@ -67,6 +67,15 @@
   .meta .chip { font-size:11px; padding:0 7px; border-radius:10px; border:1px solid var(--line); }
   .meta .copy { margin-left:auto; padding:1px 8px; font-size:11px; }
   .msg.question { box-shadow:0 0 0 2px #e0a800 inset; }
+  #working { max-width:900px; margin:0 auto 14px; padding:10px 14px; border:1px dashed var(--line); border-radius:8px; font-size:13px; }
+  #working .who { font-weight:600; } #working .who.claude { color:var(--claude); } #working .who.codex { color:var(--codex); }
+  #working .clock { color:var(--muted); margin-left:6px; font-variant-numeric:tabular-nums; }
+  #working ol { margin:6px 0 0; padding-left:20px; color:var(--muted); }
+  #working li:last-child { color:var(--text); }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; margin-right:6px; animation:pulse 1.2s infinite; }
+  @keyframes pulse { 50% { opacity:.25; } }
+  #settings label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
+  #settings .pair { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
   .meta .chip.ask { background:#e0a800; color:#1d1d1b; border-color:#e0a800; font-weight:600; }
   footer { border-top:1px solid var(--line); padding:12px 20px; background:var(--panel); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
@@ -85,6 +94,15 @@
   <div class="cli" id="clis"></div>
   <h2>Projects</h2>
   <div id="projects"></div>
+  <h2>Speed</h2>
+  <form id="settings">
+    <label>Claude <div class="pair"><input id="claude_model" placeholder="model (default)"><select id="claude_effort"></select></div></label>
+    <label>Codex <div class="pair"><input id="codex_model" placeholder="model (default)"><select id="codex_effort"></select></div></label>
+    <label>Commands the AIs run (tests, builds)
+      <select id="commands"><option value="auto">Allowed, checked by each tool's auto-reviewer</option><option value="blocked">Blocked (they can only edit files)</option></select></label>
+    <div class="cli">Lower effort answers faster. Leave blank for each tool's default.</div>
+    <button type="submit">Save</button> <span id="setMsg" class="cli"></span>
+  </form>
   <h2>Add a project</h2>
   <form id="addForm">
     <input id="pName" placeholder="Name, e.g. AI stock manual" required>
@@ -121,7 +139,7 @@
 <script>
 const $ = id => document.getElementById(id);
 const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge"};
-let current = null, shown = 0, asked = null;
+let current = null, shown = 0, asked = null, justOpened = false;
 const HOPS = {build: 20, discuss: 6};
 
 async function api(path, body) {
@@ -131,8 +149,22 @@ async function api(path, body) {
   return j;
 }
 
+let settingsLoaded = false;
+function fillSettings(j) {
+  if (settingsLoaded) return;
+  settingsLoaded = true;
+  for (const a of ["claude", "codex"]) {
+    $(a + "_effort").innerHTML = `<option value="">effort (default)</option>` +
+      j.efforts[a].map(e => `<option value="${e}">${e}</option>`).join("");
+    $(a + "_model").value = j.settings[a + "_model"] || "";
+    $(a + "_effort").value = j.settings[a + "_effort"] || "";
+  }
+  $("commands").value = j.settings.commands || "auto";
+}
+
 async function loadProjects() {
   const j = await api("/api/projects");
+  fillSettings(j);
   $("clis").innerHTML = Object.entries(j.clis).map(([k,ok]) =>
     `${NAMES[k]} CLI: <b class="${ok?'ok':'no'}">${ok?'found':'not found'}</b>`).join(" &middot; ");
   $("projects").innerHTML = "";
@@ -264,7 +296,7 @@ function renderMessage(m) {
 }
 
 function open(id) {
-  current = id; shown = 0; $("thread").innerHTML = "";
+  current = id; shown = 0; justOpened = true; $("thread").innerHTML = "";
   localStorage.setItem("bridge.project", id);
   $("head").hidden = false; $("composer").hidden = false;
   loadProjects(); refresh();
@@ -272,16 +304,18 @@ function open(id) {
 
 async function refresh() {
   if (!current) return;
+  const id = current;
   let p;
-  try { p = await api("/api/projects/" + current); } catch { return; }
+  try { p = await api("/api/projects/" + id); } catch { return; }
+  if (id !== current) return; // the user switched projects while this was loading
   $("hTitle").textContent = p.name; $("hPath").textContent = p.path;
   $("sClaude").textContent = p.sessions.claude || "new";
   $("sCodex").textContent = p.sessions.codex || "new";
   $("status").textContent = p.status === "idle" ? "" : p.status;
+  working = p.working ? {...p.working, offset: Date.now() / 1000 - p.working.now} : null;
   const atBottom = $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 60;
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
-  const fresh = shown === 0;
-  if (fresh) { $("mode").value = p.mode || "build"; $("hops").value = HOPS[$("mode").value]; }
+  if (justOpened) { justOpened = false; $("mode").value = p.mode || "build"; $("hops").value = HOPS[$("mode").value]; }
   for (const m of p.messages.slice(shown)) {
     if (shown === 0) $("thread").innerHTML = "";
     $("thread").appendChild(renderMessage(m));
@@ -294,8 +328,32 @@ async function refresh() {
   asked = waiting ? lastAgent.from : null;
   $("text").placeholder = waiting ? `Answer ${NAMES[lastAgent.from]}'s question... (Ctrl+Enter to send)`
                                   : "Write a message, or paste a proposal... (Ctrl+Enter to send)";
+  drawWorking();
   if (atBottom) $("thread").scrollTop = $("thread").scrollHeight;
 }
+
+let working = null;
+function drawWorking() {
+  let box = $("working");
+  if (!working) { if (box) box.remove(); return; }
+  if (!box) { box = document.createElement("div"); box.id = "working"; }
+  $("thread").appendChild(box); // keep it last
+  const secs = Math.max(0, Math.round(Date.now() / 1000 - working.offset - working.started));
+  const clock = secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
+  const steps = working.activity.length ? working.activity : [{text: "starting up"}];
+  box.innerHTML = `<span class="who ${working.agent}"><span class="dot"></span>${NAMES[working.agent]} is working</span>` +
+    `<span class="clock">${clock}</span><ol>${steps.map(s => `<li>${esc(s.text)}</li>`).join("")}</ol>`;
+}
+setInterval(drawWorking, 1000);
+
+$("settings").onsubmit = async e => {
+  e.preventDefault();
+  const body = {};
+  for (const k of ["claude_model", "claude_effort", "codex_model", "codex_effort", "commands"]) body[k] = $(k).value;
+  try { await api("/api/settings", body); $("setMsg").textContent = "Saved."; }
+  catch (err) { $("setMsg").textContent = err.message; }
+  setTimeout(() => $("setMsg").textContent = "", 2500);
+};
 
 $("addForm").onsubmit = async e => {
   e.preventDefault(); $("addErr").textContent = "";

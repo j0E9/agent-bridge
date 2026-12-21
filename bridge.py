@@ -39,7 +39,37 @@ DEFAULT_CONFIG = {
     "claude_args": ["--permission-mode", "acceptEdits"],
     "codex_new_args": ["--sandbox", "workspace-write"],
     "codex_resume_args": [],
+    # Empty means the CLI's own default. Lower effort answers faster.
+    "claude_model": "",
+    "claude_effort": "",
+    "codex_model": "",
+    "codex_effort": "",
+    # "auto": each command an agent runs is checked by the CLI's automatic reviewer
+    # (Claude --permission-mode auto, Codex --approve-for-me), so agents can run tests.
+    # "blocked": no reviewer; commands that need approval are refused.
+    "commands": "auto",
 }
+SETTING_KEYS = ("claude_model", "claude_effort", "codex_model", "codex_effort", "commands")
+COMMANDS = ("auto", "blocked")
+
+
+def without_flag(args, *names):
+    """Drop a flag and its value (e.g. --sandbox workspace-write) from an argument list."""
+    out, skip = [], False
+    for a in args:
+        if skip:
+            skip = False
+        elif a in names:
+            skip = True
+        elif not any(a.startswith(n + "=") for n in names):
+            out.append(a)
+    return out
+
+
+def auto_commands():
+    return CONFIG.get("commands", "auto") == "auto"
+EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
+           "codex": ("minimal", "low", "medium", "high", "xhigh")}
 
 AGENTS = {"claude": "Claude", "codex": "Codex"}
 OTHER = {"claude": "codex", "codex": "claude"}
@@ -52,7 +82,8 @@ You are collaborating with {other} (another AI coding agent) and the user throug
 How it works:
 - Each message you receive starts with who sent it: [From the user] or [From {other}].
 - Your reply is shown to the user and, when auto-relay is on, sent to {other}.
-- Keep replies focused: say what you did or propose, which files you changed, and what you need from {other}.
+- Keep replies short: say what you did or propose, which files you changed, and what you need from {other}.
+- Put long documents (plans, reviews, reports) in a Markdown file in the project and give its path instead of pasting them.
 - Don't edit files {other} says it is editing; agree who edits what first.
 - Each message also says the mode, Build or Discuss, with its rules. Follow the rules of the latest message.
 """
@@ -75,6 +106,8 @@ MODE_RULES = {
         "When you need nothing more from {other}, end your reply with the line {done}."
     ),
 }
+SHORT_RULE = ("Keep this chat reply short, about 250 words at most: what you did, results, and what you need. "
+              "Put any long document in a Markdown file in the project and give its path.")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
                 "If you agree, reply with a short summary for the user and end with {done}. "
                 "If not, fix it or say exactly what is missing.")
@@ -174,39 +207,146 @@ def find_cli(name):
     return path
 
 
-def run_cli(cmd, prompt, cwd, proc_holder):
+def run_cli(cmd, prompt, cwd, proc_holder, on_event=None):
+    """Run a CLI, feeding the prompt on stdin. Each JSON line of output is passed to
+    on_event as it arrives, so the user sees what the agent is doing."""
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     proc = subprocess.Popen(
         cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", **kwargs,
+        text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs,
     )
     proc_holder["proc"] = proc
-    try:
-        out, err = proc.communicate(prompt, timeout=CONFIG["timeout_minutes"] * 60)
-    except subprocess.TimeoutExpired:
+    err_parts, timed_out = [], threading.Event()
+
+    def feed():
+        try:
+            proc.stdin.write(prompt)
+            proc.stdin.close()
+        except OSError:
+            pass
+
+    def expire():
+        timed_out.set()
         proc.kill()
-        out, err = proc.communicate()
-        raise RuntimeError(f"Timed out after {CONFIG['timeout_minutes']} minutes.")
+
+    err_thread = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
+    err_thread.start()
+    threading.Thread(target=feed, daemon=True).start()
+    timer = threading.Timer(CONFIG["timeout_minutes"] * 60, expire)
+    timer.start()
+    lines = []
+    try:
+        for line in proc.stdout:
+            lines.append(line)
+            if on_event:
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(ev, dict):
+                    try:
+                        on_event(ev)
+                    except Exception:
+                        pass
+        proc.wait()
     finally:
+        timer.cancel()
         proc_holder["proc"] = None
-    return proc.returncode, out, err
+    err_thread.join(timeout=5)
+    if timed_out.is_set():
+        raise RuntimeError(f"Timed out after {CONFIG['timeout_minutes']} minutes.")
+    return proc.returncode, "".join(lines), "".join(err_parts)
 
 
-def ask_claude(project, prompt, proc_holder):
-    cmd = [find_cli("claude"), "-p", "--output-format", "json", *CONFIG["claude_args"]]
+def short(s, n=90):
+    s = " ".join(str(s).split())
+    return s if len(s) <= n else s[:n - 1] + "…"
+
+
+def unwrap_shell(cmd):
+    """Codex runs commands as `powershell -Command "..."` or `bash -lc '...'`; show the inner command."""
+    for marker in ("-Command ", "-lc ", "-c "):
+        i = cmd.find(marker)
+        if i != -1:
+            return cmd[i + len(marker):].strip().strip('"').strip("'")
+    return cmd
+
+
+def claude_activity(ev):
+    if ev.get("type") != "assistant":
+        return None
+    for block in reversed((ev.get("message") or {}).get("content") or []):
+        if not isinstance(block, dict):
+            continue
+        kind = block.get("type")
+        if kind == "tool_use":
+            name, inp = block.get("name") or "tool", block.get("input") or {}
+            if name == "Bash":
+                return f"running {short(inp.get('command', ''))}"
+            for key, verb in (("file_path", name.lower()), ("pattern", "searching"), ("query", "searching the web"),
+                              ("url", "reading"), ("description", "")):
+                if inp.get(key):
+                    val = os.path.basename(inp[key]) if key == "file_path" else inp[key]
+                    return f"{verb or name} {short(val)}".strip()
+            return f"using {name}"
+        if kind == "thinking":
+            return "thinking"
+        if kind == "text":
+            return "writing its reply"
+    return None
+
+
+def codex_activity(ev):
+    item = ev.get("item") or {}
+    kind = item.get("type")
+    if ev.get("type") == "item.started":
+        if kind == "command_execution":
+            return f"running {short(unwrap_shell(item.get('command', '')))}"
+        if kind == "file_change":
+            paths = [os.path.basename(c.get("path", "")) for c in item.get("changes") or [] if isinstance(c, dict)]
+            return f"editing {short(', '.join(paths)) or 'files'}"
+        if kind == "web_search":
+            return f"searching the web {short(item.get('query', ''))}".strip()
+        if kind == "mcp_tool_call":
+            return f"using {item.get('tool') or 'a tool'}"
+    if ev.get("type") == "item.completed":
+        if kind == "reasoning":
+            return "thinking"
+        if kind == "agent_message" and item.get("phase") == "commentary":
+            return short(item.get("text", ""))
+    return None
+
+
+def ask_claude(project, prompt, proc_holder, progress=None):
+    args = CONFIG["claude_args"]
+    if auto_commands():
+        args = without_flag(args, "--permission-mode") + ["--permission-mode", "auto"]
+    cmd = [find_cli("claude"), "-p", "--output-format", "stream-json", "--verbose", *args]
+    if CONFIG.get("claude_model"):
+        cmd += ["--model", CONFIG["claude_model"]]
+    if CONFIG.get("claude_effort"):
+        cmd += ["--effort", CONFIG["claude_effort"]]
     sid = project["sessions"].get("claude")
     if sid:
         cmd += ["--resume", sid]
-    code, out, err = run_cli(cmd, prompt, project["path"], proc_holder)
+
+    def on_event(ev):
+        what = claude_activity(ev)
+        if what and progress:
+            progress(what)
+
+    code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event)
     data = None
     for line in reversed(out.strip().splitlines()):
         try:
-            data = json.loads(line)
-            break
+            ev = json.loads(line)
         except ValueError:
             continue
+        if isinstance(ev, dict) and ev.get("type") == "result":
+            data = ev
+            break
     if not isinstance(data, dict):
         raise RuntimeError(f"Claude exited with code {code}.\n{(err or out).strip()[-2000:]}")
     if data.get("session_id"):
@@ -217,18 +357,33 @@ def ask_claude(project, prompt, proc_holder):
     return text.strip()
 
 
-def ask_codex(project, prompt, proc_holder):
+def ask_codex(project, prompt, proc_holder, progress=None):
     fd, last_file = tempfile.mkstemp(prefix="bridge-codex-", suffix=".txt")
     os.close(fd)
     try:
         cmd = [find_cli("codex"), "exec", "--json", "--skip-git-repo-check",
                "--output-last-message", last_file]
+        if CONFIG.get("codex_model"):
+            cmd += ["-m", CONFIG["codex_model"]]
+        if CONFIG.get("codex_effort"):
+            cmd += ["-c", f"model_reasoning_effort={CONFIG['codex_effort']}"]
+        new_args = CONFIG["codex_new_args"]
+        if auto_commands():
+            # --approve-for-me runs in the workspace-write sandbox itself and can't be combined with --sandbox.
+            cmd.append("--approve-for-me")
+            new_args = without_flag(new_args, "--sandbox", "-s")
         tid = project["sessions"].get("codex")
         if tid:
             cmd += ["resume", tid, *CONFIG["codex_resume_args"], "-"]
         else:
-            cmd += [*CONFIG["codex_new_args"], "-"]
-        code, out, err = run_cli(cmd, prompt, project["path"], proc_holder)
+            cmd += [*new_args, "-"]
+
+        def on_event(ev):
+            what = codex_activity(ev)
+            if what and progress:
+                progress(what)
+
+        code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event)
         last_text = ""
         for line in out.splitlines():
             try:
@@ -268,6 +423,9 @@ class ProjectWorker:
         self.pid = pid
         self.jobs = queue.Queue()
         self.status = "idle"
+        self.agent = None      # agent working now
+        self.started = None    # when it started
+        self.activity = []     # recent steps: [{"t": time, "text": ...}]
         self.stop_flag = threading.Event()
         self.proc_holder = {"proc": None}
         threading.Thread(target=self.loop, daemon=True).start()
@@ -313,13 +471,20 @@ class ProjectWorker:
         mode = job.get("mode") if job.get("mode") in MODES else "build"
         who = "the user" if job["sender"] == "user" else AGENTS[job["sender"]]
         rules = MODE_RULES[mode].format(other=AGENTS[OTHER[target]], done=DONE_MARK, ask=ASK_MARK)
-        prompt = f"{rules}\n\n[From {who}]\n{job['text']}"
+        prompt = f"{rules} {SHORT_RULE}\n\n[From {who}]\n{job['text']}"
         if first:
             pre = PREAMBLE.format(me=AGENTS[target], other=AGENTS[OTHER[target]],
                                   project=p["name"], path=p["path"], done=DONE_MARK)
             prompt = pre + "\n" + prompt
         self.status = f"{AGENTS[target]} is working..."
-        reply = ASK[target](p, prompt, self.proc_holder)
+        self.agent, self.started, self.activity = target, time.time(), []
+
+        def progress(text):
+            if self.activity and self.activity[-1]["text"] == text:
+                return
+            self.activity = (self.activity + [{"t": time.time(), "text": text}])[-8:]
+
+        reply = ASK[target](p, prompt, self.proc_holder, progress)
 
         def save_sessions(q):
             q["sessions"].update({k: v for k, v in p["sessions"].items() if v})
@@ -397,7 +562,9 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(html)
         elif path == "/api/projects":
             self.send_json({"projects": list_projects(),
-                            "clis": {k: bool(shutil.which(k)) for k in AGENTS}})
+                            "clis": {k: bool(shutil.which(k)) for k in AGENTS},
+                            "settings": {k: CONFIG.get(k, "") for k in SETTING_KEYS},
+                            "efforts": EFFORTS})
         elif path.startswith("/api/projects/"):
             pid = path.split("/")[3]
             p = read_project(pid)
@@ -405,6 +572,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "not found"}, 404)
             w = WORKERS.get(pid)
             p["status"] = w.status if w else "idle"
+            busy = w is not None and w.status != "idle"
+            p["working"] = {"agent": w.agent, "started": w.started, "now": time.time(),
+                            "activity": w.activity} if busy else None
             self.send_json(p)
         else:
             self.send_json({"error": "not found"}, 404)
@@ -417,6 +587,32 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
         except ValueError:
             return self.send_json({"error": "bad json"}, 400)
+
+        if parts == ["api", "settings"]:
+            new = {}
+            for k in SETTING_KEYS:
+                v = str(data.get(k) or "").strip()
+                if k == "commands":
+                    if v not in COMMANDS:
+                        return self.send_json({"error": "Commands must be auto or blocked."}, 400)
+                    new[k] = v
+                    continue
+                agent, what = k.split("_")
+                if what == "effort" and v and v not in EFFORTS[agent]:
+                    return self.send_json({"error": f"Unknown effort level: {v}"}, 400)
+                if what == "model" and (len(v) > 80 or any(c.isspace() for c in v)):
+                    return self.send_json({"error": "A model name can't contain spaces."}, 400)
+                new[k] = v
+            CONFIG.update(new)
+            saved = {}
+            if CONFIG_FILE.exists():
+                try:
+                    saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+                except ValueError:
+                    saved = {}
+            saved.update(new)
+            CONFIG_FILE.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+            return self.send_json({"ok": True, "settings": new})
 
         if parts == ["api", "projects"]:
             name = (data.get("name") or "").strip()

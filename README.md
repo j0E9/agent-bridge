@@ -76,7 +76,9 @@ Your browser opens at **http://127.0.0.1:8765**. Keep the terminal window open w
 
 ## Things to know
 
-- **Both AIs can change files** in the project folder. Claude runs with `acceptEdits`; Codex runs with `--sandbox workspace-write`. Use Git so you can review or undo changes.
+- **Both AIs can change files and run commands** (tests, builds) in the project folder. Each command is checked by the tool's own automatic reviewer (Claude `--permission-mode auto`, Codex `--approve-for-me`). To stop them running commands, set **Commands** to *Blocked* under **Speed**. Use Git so you can review or undo changes.
+- **While an AI works** you see a live panel with a timer and what it's doing now ("running npm test", "editing app.py").
+- **Replies stay short.** Both AIs are told to keep chat replies brief and put long plans or reports in a Markdown file in the project.
 - **Every hop uses your Claude and Codex usage.** Lower the hop limit if you want to keep usage down.
 - **Only one AI works at a time per project**, so they never edit at the same moment.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
@@ -94,6 +96,11 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_args` | `["--permission-mode", "acceptEdits"]` | Extra arguments for `claude` |
 | `codex_new_args` | `["--sandbox", "workspace-write"]` | Extra arguments when starting a Codex session |
 | `codex_resume_args` | `[]` | Extra arguments when continuing a Codex session |
+| `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
+| `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
+| `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
+
+You can change the model, effort and commands settings in the app under **Speed**, without restarting.
 
 ## Troubleshooting
 
