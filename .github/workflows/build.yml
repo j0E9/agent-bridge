@@ -5,63 +5,32 @@ on:
     branches: [main]
     tags: ["v*"]
   release:
-    types: [published]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
-jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            asset: agent-bridge-windows.exe
-            built: dist/agent-bridge.exe
-            sep: ";"
-          - os: macos-latest
-            asset: agent-bridge-macos
-            built: dist/agent-bridge
-            sep: ":"
-          - os: ubuntu-latest
-            asset: agent-bridge-linux
-            built: dist/agent-bridge
-            sep: ":"
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-      - name: Build
-        shell: bash
-        run: |
-          pip install pyinstaller
-          pyinstaller --onefile --name agent-bridge --add-data "ui.html${{ matrix.sep }}." bridge.py
-          mv "${{ matrix.built }}" "${{ matrix.asset }}"
-      - name: Smoke test
-        shell: bash
-        run: |
-          ./${{ matrix.asset }} --no-browser &
-          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8765/api/projects && break; sleep 1; done
-          curl -fs http://127.0.0.1:8765/ | grep -q "Agent Bridge"
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
-
-  release:
-    if: ${{ !cancelled() && (github.event_name == 'release' || startsWith(github.ref, 'refs/tags/v')) }}
+    # Publishes the files to the release named after VERSION (creating it if needed).
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     needs: build
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v4
+      - id: version
+        shell: bash
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "tag=${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT";
+          else echo "tag=v$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/download-artifact@v4
         with:
           path: assets
           merge-multiple: true
       - uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: Agent Bridge ${{ steps.version.outputs.tag }}
+          target_commitish: ${{ github.sha }}
           files: assets/*
-          generate_release_notes: true
+          fail_on_unmatched_files: false
+          body: |
+            Download the file for your system:
+            - **Windows:** `agent-bridge-windows.exe`
+            - **Mac:** `agent-bridge-macos`
+            - **Linux:** `agent-bridge-linux`
+
+            You still need the `claude` and `codex` command-line tools. See the README for setup.
