@@ -12,7 +12,7 @@
             --claude:#e08a55; --codex:#6fa0ef; --user:#cfcfca; --err:#f97066; } }
   * { box-sizing:border-box; }
   body { margin:0; font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--text);
-         display:grid; grid-template-columns:260px 1fr; height:100vh; }
+         display:grid; grid-template-columns:260px 1fr; grid-template-rows:100vh; height:100vh; overflow:hidden; }
   aside { border-right:1px solid var(--line); padding:16px; overflow:auto; background:var(--panel); }
   h1 { font-size:16px; margin:0 0 12px; }
   h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:20px 0 8px; }
@@ -28,7 +28,7 @@
   form > * { margin-bottom:6px; }
   .cli { font-size:12px; color:var(--muted); }
   .cli b.ok { color:#2e7d32; } .cli b.no { color:var(--err); }
-  main { display:flex; flex-direction:column; min-width:0; }
+  main { display:flex; flex-direction:column; min-width:0; min-height:0; }
   header { padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
   header .title { font-weight:600; font-size:15px; }
   header .path { color:var(--muted); font-size:12px; }
@@ -42,11 +42,36 @@
   .msg.error { color:var(--err); }
   .meta { font-size:12px; color:var(--muted); margin-bottom:4px; }
   .meta b.claude { color:var(--claude); } .meta b.codex { color:var(--codex); }
-  .body { white-space:pre-wrap; word-wrap:break-word; }
+  .body { word-wrap:break-word; overflow-wrap:anywhere; }
+  .msg.bridge .body, .msg.user .body { white-space:pre-wrap; }
+  .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
+  .md p { margin:0 0 10px; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin:18px 0 8px; line-height:1.3; text-transform:none; letter-spacing:0; color:var(--text); }
+  .md h1 { font-size:20px; } .md h2 { font-size:17px; padding-bottom:4px; border-bottom:1px solid var(--line); }
+  .md h3 { font-size:15px; } .md h4, .md h5, .md h6 { font-size:14px; }
+  .md ul, .md ol { margin:0 0 10px; padding-left:24px; } .md li { margin:3px 0; }
+  .md code { font:12.5px/1.4 ui-monospace,Consolas,"SF Mono",monospace; background:var(--bg); border:1px solid var(--line); border-radius:4px; padding:1px 5px; }
+  .md pre { background:var(--bg); border:1px solid var(--line); border-radius:6px; padding:10px 12px; overflow:auto; margin:0 0 10px; }
+  .md pre code { border:none; padding:0; background:none; white-space:pre; }
+  .md blockquote { margin:0 0 10px; padding:2px 12px; border-left:3px solid var(--line); color:var(--muted); }
+  .md hr { border:none; border-top:1px solid var(--line); margin:14px 0; }
+  .md .tbl { overflow:auto; margin:0 0 10px; }
+  .md table { border-collapse:collapse; font-size:13px; }
+  .md th, .md td { border:1px solid var(--line); padding:5px 9px; text-align:left; vertical-align:top; }
+  .md th { background:var(--bg); font-weight:600; }
+  .md a { color:var(--codex); }
+  .body.long { max-height:420px; overflow:hidden; position:relative; }
+  .body.long::after { content:""; position:absolute; left:0; right:0; bottom:0; height:70px; background:linear-gradient(transparent, var(--panel)); }
+  .more { margin-top:6px; padding:3px 10px; font-size:12px; }
+  .meta { display:flex; gap:6px; align-items:center; }
+  .meta .chip { font-size:11px; padding:0 7px; border-radius:10px; border:1px solid var(--line); }
+  .meta .copy { margin-left:auto; padding:1px 8px; font-size:11px; }
   footer { border-top:1px solid var(--line); padding:12px 20px; background:var(--panel); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
   .row label { display:flex; gap:6px; align-items:center; font-size:13px; }
   .row input[type=number] { width:64px; }
+  .row input[type=checkbox] { width:auto; }
+  .row label { white-space:nowrap; }
   .row select { width:auto; }
   #status { color:var(--muted); font-size:13px; margin-left:auto; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
@@ -117,6 +142,120 @@ async function loadProjects() {
 
 function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
 
+// ---- Markdown: a small renderer for agent replies. Text is escaped before any
+// markup is added, so a reply can never inject its own HTML.
+function inline(s) {
+  const codes = [];
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  s = s.replace(/\*\*(\S(?:[^*]*?\S)?)\*\*/g, "<strong>$1</strong>").replace(/__(\S(?:[^_]*?\S)?)__/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*\w])\*(\S(?:[^*\n]*?\S)?)\*(?![*\w])/g, "$1<em>$2</em>");
+  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${codes[i]}</code>`);
+}
+
+const RE = {
+  fence: /^\s*(```|~~~)/,
+  heading: /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/,
+  hr: /^\s{0,3}([-*_])(\s*\1){2,}\s*$/,
+  quote: /^\s*&gt;\s?(.*)$/,
+  item: /^(\s*)([-*+]|(\d+)[.)])\s+(.*)$/,
+  tableSep: /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/,
+};
+const isTable = (l, next) => l.includes("|") && next !== undefined && RE.tableSep.test(next);
+const cells = l => l.trim().replace(/^\|/, "").replace(/\|$/, "").split("|").map(c => inline(c.trim()));
+const startsBlock = (l, next) => RE.fence.test(l) || RE.heading.test(l) || RE.hr.test(l) ||
+  RE.quote.test(l) || RE.item.test(l) || isTable(l, next);
+
+function md(src) {
+  const L = esc(String(src).replace(/\r\n?/g, "\n")).split("\n");
+  const out = [];
+  let i = 0;
+  while (i < L.length) {
+    const l = L[i];
+    if (!l.trim()) { i++; continue; }
+    let m;
+    if (RE.fence.test(l)) {
+      const buf = []; i++;
+      while (i < L.length && !RE.fence.test(L[i])) buf.push(L[i++]);
+      i++; out.push(`<pre><code>${buf.join("\n")}</code></pre>`); continue;
+    }
+    if ((m = l.match(RE.heading))) { const n = m[1].length; out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
+    if (RE.hr.test(l)) { out.push("<hr>"); i++; continue; }
+    if (isTable(l, L[i + 1])) {
+      const head = cells(l); i += 2;
+      const rows = [];
+      while (i < L.length && L[i].trim() && L[i].includes("|")) rows.push(cells(L[i++]));
+      out.push(`<div class="tbl"><table><thead><tr>${head.map(c => `<th>${c}</th>`).join("")}</tr></thead><tbody>` +
+        rows.map(r => `<tr>${head.map((_, k) => `<td>${r[k] ?? ""}</td>`).join("")}</tr>`).join("") + "</tbody></table></div>");
+      continue;
+    }
+    if (RE.quote.test(l)) {
+      const buf = [];
+      while (i < L.length && (m = L[i].match(RE.quote))) { buf.push(m[1]); i++; }
+      out.push(`<blockquote>${md(unesc(buf.join("\n")))}</blockquote>`); continue;
+    }
+    if (RE.item.test(l)) {
+      const stack = []; // open lists: {indent, tag}
+      let html = "";
+      while (i < L.length) {
+        const s = L[i];
+        if (!s.trim()) { // a blank line ends the list unless more items follow
+          if (i + 1 < L.length && RE.item.test(L[i + 1])) { i++; continue; }
+          break;
+        }
+        const it = s.match(RE.item);
+        if (!it) {
+          if (/^\s+\S/.test(s) && stack.length) { html = html.replace(/<\/li>$/, `<br>${inline(s.trim())}</li>`); i++; continue; }
+          break;
+        }
+        const indent = it[1].length, tag = it[3] ? "ol" : "ul";
+        while (stack.length && stack[stack.length - 1].indent > indent) html += `</${stack.pop().tag}>`;
+        const top = stack[stack.length - 1];
+        if (top && top.indent === indent && top.tag !== tag) html += `</${stack.pop().tag}>`;
+        if (!stack.length || stack[stack.length - 1].indent < indent) {
+          stack.push({indent, tag});
+          html += tag === "ol" && it[3] !== "1" ? `<ol start="${+it[3]}">` : `<${tag}>`;
+        }
+        html += `<li>${inline(it[4])}</li>`; i++;
+      }
+      while (stack.length) html += `</${stack.pop().tag}>`;
+      out.push(html); continue;
+    }
+    const buf = [];
+    while (i < L.length && L[i].trim() && !(buf.length && startsBlock(L[i], L[i + 1]))) buf.push(inline(L[i++].trim()));
+    out.push(`<p>${buf.join("<br>")}</p>`);
+  }
+  return out.join("\n");
+}
+function unesc(s) { return s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({amp:"&", lt:"<", gt:">", quot:'"', "#39":"'"}[e])); }
+
+const LONG = 2500; // characters before a reply is folded
+
+function renderMessage(m) {
+  const d = document.createElement("div");
+  d.className = `msg ${m.from} ${m.kind}`;
+  if (m.from === "bridge") { d.innerHTML = `<div class="body">${esc(m.text)}</div>`; return d; }
+  let text = m.text;
+  const done = /\[DONE\]\s*$/.test(text);
+  if (done) text = text.replace(/\s*\[DONE\]\s*$/, "");
+  const agent = m.from !== "user";
+  d.innerHTML = `<div class="meta"><b class="${m.from}">${NAMES[m.from]}</b> &rarr; ${NAMES[m.to]} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
+    (done ? ` <span class="chip">done</span>` : "") +
+    `<button class="copy" title="Copy this message">Copy</button></div>` +
+    `<div class="body${agent ? " md" : ""}">${agent ? md(text) : esc(text)}</div>`;
+  d.querySelector(".copy").onclick = e => {
+    navigator.clipboard.writeText(m.text).then(() => { e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1200); });
+  };
+  if (text.length > LONG) {
+    const body = d.querySelector(".body"), btn = document.createElement("button");
+    body.classList.add("long"); btn.className = "more"; btn.textContent = "Show full message";
+    btn.onclick = () => { const folded = body.classList.toggle("long"); btn.textContent = folded ? "Show full message" : "Show less"; };
+    d.appendChild(btn);
+  }
+  return d;
+}
+
 function open(id) {
   current = id; shown = 0; $("thread").innerHTML = "";
   localStorage.setItem("bridge.project", id);
@@ -136,11 +275,7 @@ async function refresh() {
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
   for (const m of p.messages.slice(shown)) {
     if (shown === 0) $("thread").innerHTML = "";
-    const d = document.createElement("div");
-    d.className = `msg ${m.from} ${m.kind}`;
-    if (m.from === "bridge") d.innerHTML = `<div class="body">${esc(m.text)}</div>`;
-    else d.innerHTML = `<div class="meta"><b class="${m.from}">${NAMES[m.from]}</b> &rarr; ${NAMES[m.to]} &middot; ${new Date(m.time*1000).toLocaleTimeString()}</div><div class="body">${esc(m.text)}</div>`;
-    $("thread").appendChild(d);
+    $("thread").appendChild(renderMessage(m));
     shown++;
   }
   if (atBottom) $("thread").scrollTop = $("thread").scrollHeight;
