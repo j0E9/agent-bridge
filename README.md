@@ -70,7 +70,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 ## 3. Use it
 
 1. Under **Add a project**, give it a name and paste the project's folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
-2. Pick **Send to: Codex** (or Claude), write or paste your message, and press **Send** (or Ctrl+Enter).
+2. Pick **Send to: Codex** (or Claude), write or paste your message, and press **Enter** to send (Shift+Enter starts a new line).
 3. Watch them talk. Each message shows who sent it and to whom.
 
 **Example:** send to Codex: *"Propose your UI change and explain it to Claude."* Codex replies, the app passes the reply to Claude for review, and Claude's answer goes back to Codex.
