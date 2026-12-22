@@ -30,6 +30,23 @@ CONFIG_FILE = HOME / "config.json"
 # When packaged as a single executable (PyInstaller), bundled files live in _MEIPASS.
 APP_DIR = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
 
+
+def read_version():
+    for folder in (APP_DIR, Path(__file__).resolve().parent):
+        try:
+            return (folder / "VERSION").read_text(encoding="utf-8").strip()
+        except OSError:
+            pass
+    return "0"
+
+
+VERSION = read_version()
+
+
+def version_key(v):
+    """'1.2.0' -> (1, 2, 0); anything that isn't a number counts as 0."""
+    return tuple(int(x) if x.isdigit() else 0 for x in str(v).split("."))
+
 DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8765,
@@ -564,7 +581,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"projects": list_projects(),
                             "clis": {k: bool(shutil.which(k)) for k in AGENTS},
                             "settings": {k: CONFIG.get(k, "") for k in SETTING_KEYS},
-                            "efforts": EFFORTS})
+                            "efforts": EFFORTS,
+                            "version": VERSION})
         elif path.startswith("/api/projects/"):
             pid = path.split("/")[3]
             p = read_project(pid)
@@ -587,6 +605,14 @@ class Handler(BaseHTTPRequestHandler):
             data = self.body()
         except ValueError:
             return self.send_json({"error": "bad json"}, 400)
+
+        if parts == ["api", "quit"]:
+            # A newer copy of Agent Bridge asks this one to close so it can take over.
+            if any(w.status != "idle" for w in list(WORKERS.values())):
+                return self.send_json({"error": "An agent is working."}, 409)
+            self.send_json({"ok": True})
+            threading.Thread(target=quit_app, daemon=True).start()
+            return
 
         if parts == ["api", "settings"]:
             new = {}
@@ -683,24 +709,71 @@ def stop_all_agents():
         w.stop()
 
 
-def already_running(url):
+RUNNING = {"server": None}  # the server main() is running, so quit_app() can stop it
+
+
+def quit_app():
+    time.sleep(0.3)  # let the reply reach the newer copy first
+    try:
+        import webview
+        windows = list(webview.windows)
+    except ImportError:
+        windows = []
+    if windows:
+        for w in windows:
+            w.destroy()  # main() then stops the agents and the server
+    elif RUNNING["server"]:
+        stop_all_agents()
+        RUNNING["server"].shutdown()
+
+
+def running_version(url):
+    """The version of the Agent Bridge running at url: "" if it is older than 1.2.0
+    (those don't report one), None if no Agent Bridge is running there."""
     from urllib.request import urlopen
     try:
         with urlopen(url + "/api/projects", timeout=2) as r:
-            return "projects" in json.loads(r.read().decode("utf-8"))
+            j = json.loads(r.read().decode("utf-8"))
     except Exception:
-        return False
+        return None
+    return str(j.get("version", "")) if "projects" in j else None
 
 
-def open_window(url):
-    """Show the app in its own desktop window. Returns False if pywebview isn't available."""
+def take_over(url, host, port):
+    """Ask the older Agent Bridge at url to close, then start on its port.
+    Returns the new server, or None if it can't be closed (an agent is working)."""
+    from urllib.request import Request, urlopen
+    try:
+        req = Request(url + "/api/quit", data=b"{}", headers={"Content-Type": "application/json"})
+        with urlopen(req, timeout=5) as r:
+            r.read()
+    except Exception:
+        return None
+    for _ in range(50):  # wait up to 10 seconds for it to let go of the port
+        try:
+            return Server((host, port), Handler)
+        except OSError:
+            time.sleep(0.2)
+    return None
+
+
+def notice_page(text, url):
+    return ("<!DOCTYPE html><meta charset='utf-8'><body style=\"font:15px/1.6 system-ui,'Segoe UI',sans-serif;"
+            "background:#191918;color:#ececea;display:grid;place-items:center;height:100vh;margin:0\">"
+            f"<div style='max-width:480px;padding:24px'><h2 style='margin-top:0'>Agent Bridge {VERSION}</h2>"
+            f"<p>{text}</p><p><a style='color:#6fa0ef' href='{url}'>Open the running Agent Bridge</a></p></div>")
+
+
+def open_window(url=None, html=None):
+    """Show the app (or a notice page) in its own desktop window.
+    Returns False if pywebview isn't available."""
     try:
         import webview
     except ImportError:
         return False
     storage = HOME / "window"
     storage.mkdir(parents=True, exist_ok=True)
-    webview.create_window("Agent Bridge", url, width=1280, height=860, min_size=(760, 520))
+    webview.create_window("Agent Bridge", url, html=html, width=1280, height=860, min_size=(760, 520))
     # private_mode=False keeps the last opened project between launches.
     webview.start(private_mode=False, storage_path=str(storage))
     return True  # the window was closed
@@ -719,15 +792,29 @@ def main():
         if not window:
             raise
         url = f"http://{host}:{port}"
-        if already_running(url):
-            # Agent Bridge is already open: show another window onto it rather than
-            # starting a second server that would run agents on the same projects.
-            if open_window(url):
+        running = running_version(url)
+        newer = running is not None and version_key(VERSION) > version_key(running)
+        taken = take_over(url, host, port) if newer and running else None
+        if taken:
+            server = taken  # the older copy closed and handed us its port
+        elif running is None:
+            server = Server((host, 0), Handler)  # port used by something else: pick a free one
+            port = server.server_address[1]
+        else:
+            # Agent Bridge is already open. Never start a second server that would run
+            # agents on the same projects; show the running one instead.
+            notice = None
+            if newer:
+                notice = (f"An agent is still working in the older Agent Bridge {running} that's open. "
+                          "Wait for it to finish, close that window, then open this app again."
+                          if running else
+                          "An older Agent Bridge is still running, so this version can't start. "
+                          "Close it (in Task Manager, end <b>agent-bridge-windows</b>), then open this app again.")
+            if open_window(html=notice_page(notice, url)) if notice else open_window(url):
                 return
             webbrowser.open(url)
             return
-        server = Server((host, 0), Handler)  # port used by something else: pick a free one
-        port = server.server_address[1]
+    RUNNING["server"] = server
     url = f"http://{host}:{port}"
     print(f"Agent Bridge is running at {url}  (data in {HOME})")
     for k in AGENTS:
@@ -739,10 +826,12 @@ def main():
         if open_window(url):
             stop_all_agents()
             server.shutdown()
+            server.server_close()  # free the port at once, for a newer copy taking over
             return
         print("Tip: run `pip install pywebview` to use Agent Bridge in its own window.")
         server.shutdown()
         server = Server((host, port), Handler)  # serve again in the foreground below
+        RUNNING["server"] = server
 
     print("Press Ctrl+C to stop.")
     if not headless:

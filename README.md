@@ -66,6 +66,8 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 - `--browser` always uses the browser.
 - `--no-browser` runs only the server, for example on another machine.
 - Opening the app a second time shows another window onto the same app, so two copies never run agents on the same project.
+- Opening a **newer** version while an older one (1.2.0 or later) is open closes the older one and takes over, unless an agent is still working in it. A version older than 1.2.0 can't be closed this way: the new app tells you to close it first.
+- The version you're running is shown next to the name, top left.
 
 ## 3. Use it
 

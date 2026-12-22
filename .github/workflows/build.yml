@@ -45,7 +45,7 @@ jobs:
         shell: bash
         run: |
           pip install pyinstaller ${{ matrix.pip }}
-          pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." bridge.py
+          pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test
         shell: bash
