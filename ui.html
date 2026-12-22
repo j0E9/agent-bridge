@@ -38,7 +38,10 @@
   .sess { font-size:12px; color:var(--muted); display:flex; gap:6px; align-items:center; }
   .sess code { font-size:11px; }
   .sess button { padding:2px 8px; font-size:12px; }
-  #thread { flex:1; overflow:auto; padding:20px; }
+  #threadWrap { flex:1; min-height:0; position:relative; display:flex; }
+  #thread { flex:1; overflow:auto; padding:20px; position:relative; overflow-anchor:none; }
+  #jump { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); border-radius:16px; padding:5px 14px;
+          font-size:13px; box-shadow:0 2px 8px rgba(0,0,0,.25); }
   .msg { max-width:900px; margin:0 auto 14px; padding:10px 14px; border-radius:8px; background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--user); }
   .msg.claude { border-left-color:var(--claude); } .msg.codex { border-left-color:var(--codex); }
   .msg.bridge { background:transparent; border:none; padding:2px 14px; color:var(--muted); font-size:13px; }
@@ -124,7 +127,10 @@
       <button data-reset="codex" title="Start a fresh Codex session">Reset</button>
       <button data-set="codex" title="Continue an existing Codex session by ID">Use ID</button></div>
   </header>
-  <div id="thread"><div class="empty">Add a project on the left, or pick one.</div></div>
+  <div id="threadWrap">
+    <div id="thread"><div class="empty">Add a project on the left, or pick one.</div></div>
+    <button id="jump" hidden>New messages ↓</button>
+  </div>
   <footer id="composer" hidden>
     <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Ctrl+Enter to send)"></textarea>
     <div class="row">
@@ -292,14 +298,29 @@ function renderMessage(m) {
   if (text.length > LONG && !ask) {
     const body = d.querySelector(".body"), btn = document.createElement("button");
     body.classList.add("long"); btn.className = "more"; btn.textContent = "Show full message";
-    btn.onclick = () => { const folded = body.classList.toggle("long"); btn.textContent = folded ? "Show full message" : "Show less"; };
+    btn.onclick = () => {
+      const folded = body.classList.toggle("long");
+      btn.textContent = folded ? "Show full message" : "Show less";
+      // After folding, don't leave the reader far below the message they were reading.
+      if (folded && d.offsetTop < thread.scrollTop) thread.scrollTop = d.offsetTop - 12;
+    };
     d.appendChild(btn);
   }
   return d;
 }
 
+// Scrolling: follow the newest message only while the reader is at the bottom.
+// "follow" changes only when the reader scrolls, so content growing below them doesn't switch it off.
+const thread = $("thread");
+let follow = true;
+const gap = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight;
+function toBottom() { thread.scrollTop = thread.scrollHeight; }
+thread.addEventListener("scroll", () => { follow = gap() < 80; if (follow) $("jump").hidden = true; });
+$("jump").onclick = () => { $("jump").hidden = true; toBottom(); follow = true; };
+
 function open(id) {
   current = id; shown = 0; justOpened = true; $("thread").innerHTML = "";
+  follow = true; $("jump").hidden = true;
   localStorage.setItem("bridge.project", id);
   $("head").hidden = false; $("composer").hidden = false;
   loadProjects(); refresh();
@@ -316,12 +337,14 @@ async function refresh() {
   $("sCodex").textContent = p.sessions.codex || "new";
   $("status").textContent = p.status === "idle" ? "" : p.status;
   working = p.working ? {...p.working, offset: Date.now() / 1000 - p.working.now} : null;
-  const atBottom = $("thread").scrollHeight - $("thread").scrollTop - $("thread").clientHeight < 60;
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
+  const opening = justOpened;
   if (justOpened) { justOpened = false; $("mode").value = p.mode || "build"; $("hops").value = HOPS[$("mode").value]; }
+  let first = null, last = null;
   for (const m of p.messages.slice(shown)) {
     if (shown === 0) $("thread").innerHTML = "";
-    $("thread").appendChild(renderMessage(m));
+    last = $("thread").appendChild(renderMessage(m));
+    if (!first) first = last;
     shown++;
   }
   // When an agent is waiting on the user, point the reply box at that agent.
@@ -332,7 +355,13 @@ async function refresh() {
   $("text").placeholder = waiting ? `Answer ${NAMES[lastAgent.from]}'s question... (Ctrl+Enter to send)`
                                   : "Write a message, or paste a proposal... (Ctrl+Enter to send)";
   drawWorking();
-  if (atBottom) $("thread").scrollTop = $("thread").scrollHeight;
+  if (!first) return;
+  if (!follow) { $("jump").hidden = false; return; }
+  // A new reply taller than the view: show its start, so it reads from the top.
+  const start = opening ? last : first;
+  if (!opening && start.classList.contains("bridge")) { toBottom(); return; }
+  if (start.offsetHeight > thread.clientHeight * 0.8) thread.scrollTop = start.offsetTop - 12;
+  else toBottom();
 }
 
 let working = null;
@@ -340,12 +369,13 @@ function drawWorking() {
   let box = $("working");
   if (!working) { if (box) box.remove(); return; }
   if (!box) { box = document.createElement("div"); box.id = "working"; }
-  $("thread").appendChild(box); // keep it last
+  if (thread.lastChild !== box) thread.appendChild(box); // keep it last
   const secs = Math.max(0, Math.round(Date.now() / 1000 - working.offset - working.started));
   const clock = secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
   const steps = working.activity.length ? working.activity : [{text: "starting up"}];
   box.innerHTML = `<span class="who ${working.agent}"><span class="dot"></span>${NAMES[working.agent]} is working</span>` +
     `<span class="clock">${clock}</span><ol>${steps.map(s => `<li>${esc(s.text)}</li>`).join("")}</ol>`;
+  if (follow) toBottom();
 }
 setInterval(drawWorking, 1000);
 
@@ -371,7 +401,7 @@ async function send() {
   if (!text || !current) return;
   try {
     await api(`/api/projects/${current}/send`, {to:$("to").value, text, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
-    $("text").value = ""; refresh();
+    $("text").value = ""; follow = true; refresh();
   } catch (err) { alert(err.message); }
 }
 $("send").onclick = send;
