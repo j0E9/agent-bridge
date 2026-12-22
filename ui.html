@@ -132,7 +132,7 @@
     <button id="jump" hidden>New messages ↓</button>
   </div>
   <footer id="composer" hidden>
-    <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Ctrl+Enter to send)"></textarea>
+    <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)"></textarea>
     <div class="row">
       <label title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
         <select id="mode"><option value="build">Build together</option><option value="discuss">Discuss only</option></select></label>
@@ -352,8 +352,8 @@ async function refresh() {
   const waiting = lastAgent && lastAgent.kind === "question" && p.status === "idle";
   if (waiting && lastAgent.from !== asked) { $("to").value = lastAgent.from; }
   asked = waiting ? lastAgent.from : null;
-  $("text").placeholder = waiting ? `Answer ${NAMES[lastAgent.from]}'s question... (Ctrl+Enter to send)`
-                                  : "Write a message, or paste a proposal... (Ctrl+Enter to send)";
+  $("text").placeholder = waiting ? `Answer ${NAMES[lastAgent.from]}'s question... (Enter to send, Shift+Enter for a new line)`
+                                  : "Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)";
   drawWorking();
   if (!first) return;
   if (!follow) { $("jump").hidden = false; return; }
@@ -406,7 +406,10 @@ async function send() {
 }
 $("send").onclick = send;
 $("mode").onchange = () => { $("hops").value = HOPS[$("mode").value]; };
-$("text").onkeydown = e => { if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) send(); };
+// Enter sends; Shift+Enter starts a new line. Leave Enter alone while an input method is composing text.
+$("text").onkeydown = e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+};
 $("stop").onclick = () => current && api(`/api/projects/${current}/stop`, {}).then(refresh);
 document.querySelectorAll("[data-reset]").forEach(b => b.onclick = () => {
   if (confirm(`Start a fresh ${NAMES[b.dataset.reset]} session for this project?`))
