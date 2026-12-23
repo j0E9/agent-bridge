@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Agent Bridge: one chat per project where Claude Code and Codex talk to each other.
+"""Agent Bridge: one chat per project where a team of AIs talk to each other.
 
-When you (or one agent) send a message to an agent, the bridge runs that agent's
-command-line tool in the project folder, resuming the same session each time.
-With auto-relay on, each reply is passed to the other agent until one of them
+The team can be any mix of Claude Code, Codex and other models, local or cloud.
+When you (or one agent) send a message to an agent, the bridge runs that agent
+in the project folder, continuing the same session each time: Claude and Codex through
+their command-line tools, other models through llm.py.
+With auto-relay on, each reply is passed to the next agent in the team until one of them
 ends with [DONE], the hop limit is reached, or you press Stop.
 
 Runs on Windows, macOS and Linux. Needs Python 3.9+ only; phone access (phone.py)
@@ -27,6 +29,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import keys
+import llm
 import phone
 
 HOME = Path(os.environ.get("AGENT_BRIDGE_HOME", Path.home() / ".agent-bridge"))
@@ -74,6 +78,8 @@ DEFAULT_CONFIG = {
     "phone_access": False,
     "phone_host": "0.0.0.0",
     "phone_port": 8766,
+    # The AIs you added in the app, by id. Their keys are kept apart, see keys.py.
+    "ais": {},
 }
 SETTING_KEYS = ("claude_model", "claude_effort", "codex_model", "codex_effort", "commands")
 COMMANDS = ("auto", "blocked")
@@ -97,20 +103,22 @@ def auto_commands():
 EFFORTS = {"claude": ("low", "medium", "high", "xhigh", "max"),
            "codex": ("minimal", "low", "medium", "high", "xhigh")}
 
-AGENTS = {"claude": "Claude", "codex": "Codex"}
-OTHER = {"claude": "codex", "codex": "claude"}
+CLIS = {"claude": "Claude", "codex": "Codex"}  # the two built-in agents, and what an added one can be based on
+AGENTS = dict(CLIS)  # id -> name of every AI you can use now; load_agents() adds yours
+ACCESS = {"read": "can read files", "edit": "can read and change files",
+          "full": "can change files and run commands"}
 DONE_MARK = "[DONE]"
 ASK_MARK = "[ASK USER]"
 MODES = ("build", "discuss")
 
 PREAMBLE = """You are {me}, working on the project "{project}" in the folder {path}.
-You are collaborating with {other} (another AI coding agent) and the user through Agent Bridge.
+You are collaborating with {other} ({others_are}) and the user through Agent Bridge.
 How it works:
 - Each message you receive starts with who sent it: [From the user] or [From {other}].
 - Your reply is shown to the user and, when auto-relay is on, sent to {other}.
 - Keep replies short: say what you did or propose, which files you changed, and what you need from {other}.
 - Put long documents (plans, reviews, reports) in a Markdown file in the project and give its path instead of pasting them.
-- Don't edit files {other} says it is editing; agree who edits what first.
+- Don't edit files that {other} took; agree who edits what first.
 - Each message also says the mode, Build or Discuss, with its rules. Follow the rules of the latest message.
 """
 
@@ -155,12 +163,12 @@ NOTE_RULE = ("To send {other} a note without stopping, write a line that starts 
              "call; {other} gets it at once, even in the middle of its own work.")
 TOGETHER = ("The user sent this to you and {other} at the same time, and {other} is starting on it now too. "
             "Work in parallel. Unless the user said who does what, first look briefly at the project, then send a "
-            "{mark} note saying which parts and files you take. If your notes clash, Claude's split counts.")
+            "{mark} note saying which parts and files you take. If your notes clash, {lead}'s split counts.")
 LIVE_NOTE = ("(This arrived while you are working. If it changes the current task, adjust now. If it is something "
              "extra, do it as well. If it is a question, answer it in your reply. Don't drop the current task "
              "unless it says so.)")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
-                "If you agree, reply with the final summary for the user, in the format above: everything you two built, "
+                "If you agree, reply with the final summary for the user, in the format above: everything the team built, "
                 "how it works with a diagram if it has several parts, and how to use it. End with {done}. "
                 "If not, fix it or say exactly what is missing.")
 
@@ -175,14 +183,58 @@ def split_ask(reply):
         return None, reply
     return question, reply
 
+# For an agent that works without teammates.
+SOLO_PREAMBLE = """You are {me}, an AI coding agent working on the project "{project}" in the folder {path}.
+You talk with the user through Agent Bridge. Your reply is shown to the user.
+Each message also says the mode, Build or Discuss, with its rules. Follow the rules of the latest message.
+"""
+SOLO_RULES = {
+    "build": ("[Mode: Build] The goal is finished, working code in the project. Make the changes yourself, then check them "
+              "if you can. Make small choices yourself and mention them. "),
+    "discuss": "[Mode: Discuss] Discuss and plan; don't change files unless the user asked you to. ",
+}
+SOLO_ASK = "If a decision truly needs the user, end your reply with the line {ask} followed by one short question. "
+SOLO_LIVE = ("You may get new messages from the user while you work. Take them into account right away along with your "
+             "current task, without starting over.")
+
+# Extra rules for teams of three or more, or with a plain model in them.
+TEAM_RULE = ("[Team] You are {me}. Your teammates: {roster}. Give each part to the one who can do it. "
+             "Your final reply goes to {next}; to have another teammate go next, start a line of it with "
+             "[TO NAME] and what you want from them.")
+MISSED = "[Said in the team since your last turn, for your information]\n{text}\n\n"
+
+
+# Plain models get shorter rules: long ones make small models forget their tools.
+PLAIN_RULES = """You are {me}, an AI coding agent. You work on the project "{project}" for the user, through Agent Bridge.
+{team}
+How to work:
+1. Look at the project's files with your tools before you answer.
+2. {work}
+3. Then write a short reply for the user, who may not be a programmer: first what works now or what you found, then which files you changed. Only say what you really did. {diagram}
+Decide small things yourself. {check}Only for a decision that is really the user's (money, deleting data, what the product should do), end your reply with the line {ask} and one short question.
+{done}"""
+PLAIN_DIAGRAM = ("If you built or explain something with 3 or more connected parts, add a small diagram in a ```mermaid "
+                 "code block (only 'flowchart TD', at most 10 boxes).")
+PLAIN_WORK = {"build": "Make the changes yourself with your tools. A change exists only if a tool made it.",
+              "discuss": "This is a discussion: don't change anything, give your view and your reasons."}
+PLAIN_DONE = {"build": "When the whole task is finished and checked, end your reply with the line {done}.",
+              "discuss": "When you need nothing more from your teammates, end your reply with the line {done}."}
+ANSWER_IT = ("(From Agent Bridge: this question hasn't been shown to the user as one. Answer it or do what is needed yourself. "
+             "Only if it is really the user's decision, end your reply with {ask} and the question.)")
+LOCAL = [k for k, v in llm.SERVICES.items() if v.get("local")]
+FACTS = "(Agent Bridge checked: {who} {what} in this turn.)"
+
+
 def note_mark(agent):
     return f"[TO {agent.upper()}]"
 
 
-def split_notes(text, other):
-    """The notes for the other agent in a piece of text: everything after a line that starts with [TO X]."""
-    parts = re.split(r"(?m)^\s*\**" + re.escape(note_mark(other)) + r"\**:?", text)
-    return [x.strip() for x in parts[1:] if x.strip()]
+def split_notes(text, names):
+    """The notes in a piece of text: [(name, note)] for everything after a line that starts with [TO NAME]."""
+    marks = "|".join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    parts = re.split(r"(?mi)^\s*\**\[TO (" + marks + r")\]\**:?", text)
+    known = {n.upper(): n for n in names}
+    return [(known[a.upper()], t.strip()) for a, t in zip(parts[1::2], parts[2::2]) if t.strip()]
 
 
 STORE_LOCK = threading.Lock()
@@ -202,6 +254,38 @@ def load_config():
 
 
 CONFIG = load_config()
+KEYS = keys.Keys(HOME / "keys.json")
+
+
+def load_agents():
+    """Bring AGENTS up to date with the AIs in the settings."""
+    now = dict(CLIS)
+    now.update({k: a["name"] for k, a in CONFIG["ais"].items() if not a.get("removed")})
+    AGENTS.update(now)
+    for k in [k for k in AGENTS if k not in now]:
+        del AGENTS[k]
+
+
+load_agents()
+
+
+def spec_of(agent):
+    """What an agent is: {"kind": "claude", "codex" or "llm", "model", ...}."""
+    if agent in CLIS:
+        return {"kind": agent, "model": CONFIG.get(agent + "_model"), "effort": CONFIG.get(agent + "_effort")}
+    return CONFIG["ais"][agent]
+
+
+def abilities(agent):
+    spec = spec_of(agent)
+    access = "full" if spec["kind"] in CLIS else spec.get("access", "read")
+    return ACCESS["edit" if access == "full" and not auto_commands() else access]
+
+
+def team_of(p):
+    """The agents that work on a project, in the order they take turns."""
+    team = [a for a in p.get("team") or list(CLIS) if a in AGENTS]
+    return team or list(CLIS)
 
 
 # ---------------------------------------------------------------- storage
@@ -258,10 +342,12 @@ def update_project(pid, fn):
         return p
 
 
-def add_message(pid, sender, to, text, kind="message", live=False):
+def add_message(pid, sender, to, text, kind="message", live=False, changed=None):
     msg = {"n": 0, "time": time.time(), "from": sender, "to": to, "text": text, "kind": kind}
     if live:
         msg["live"] = True  # reached an agent in the middle of its work
+    if changed is not None:
+        msg["changed"] = list(changed)  # the files a plain model really changed
 
     def fn(p):
         msg["n"] = len(p["messages"]) + 1
@@ -449,17 +535,18 @@ def send_notes(proc_holder, text):
         proc_holder["notes"](text)
 
 
-def ask_claude(project, prompt, proc_holder, progress=None):
+def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
+    spec = spec_of(agent)
     args = CONFIG["claude_args"]
     if auto_commands():
         args = without_flag(args, "--permission-mode") + ["--permission-mode", "auto"]
     cmd = [find_cli("claude"), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
            "--replay-user-messages", "--verbose", *args]
-    if CONFIG.get("claude_model"):
-        cmd += ["--model", CONFIG["claude_model"]]
-    if CONFIG.get("claude_effort"):
-        cmd += ["--effort", CONFIG["claude_effort"]]
-    sid = project["sessions"].get("claude")
+    if spec.get("model"):
+        cmd += ["--model", spec["model"]]
+    if spec.get("effort"):
+        cmd += ["--effort", spec["effort"]]
+    sid = project["sessions"].get(agent)
     if sid:
         cmd += ["--resume", sid]
 
@@ -540,7 +627,7 @@ def ask_claude(project, prompt, proc_holder, progress=None):
     if not isinstance(data, dict):
         raise RuntimeError(f"Claude exited with code {code}.\n{(err or out).strip()[-2000:]}")
     if data.get("session_id"):
-        project["sessions"]["claude"] = data["session_id"]
+        project["sessions"][agent] = data["session_id"]
     text = data.get("result") or ""
     if data.get("is_error") and not text:
         raise RuntimeError(f"Claude reported an error: {json.dumps(data)[:2000]}")
@@ -551,17 +638,17 @@ class CodexNotStarted(Exception):
     """The app server didn't get as far as starting the turn, so it is safe to use `codex exec` instead."""
 
 
-def ask_codex(project, prompt, proc_holder, progress=None):
+def ask_codex(project, prompt, proc_holder, progress=None, agent="codex"):
     """`codex app-server` can take messages while Codex works; `codex exec` can't, so it is only the fallback."""
     extra = without_flag(CONFIG["codex_new_args"], "--sandbox", "-s") + list(CONFIG["codex_resume_args"])
     if not extra:  # extra arguments are written for `codex exec`
         try:
-            return ask_codex_live(project, prompt, proc_holder, progress)
+            return ask_codex_live(project, prompt, proc_holder, progress, agent)
         except CodexNotStarted as e:
             if proc_holder.get("stopped"):
                 raise RuntimeError("Stopped.")
             print(f"codex app-server didn't start ({e}); using codex exec.")
-    return ask_codex_exec(project, prompt, proc_holder, progress)
+    return ask_codex_exec(project, prompt, proc_holder, progress, agent)
 
 
 def sandbox_arg(args):
@@ -580,7 +667,8 @@ def codex_event(method, params):
     return {"type": method.replace("/", "."), "item": item}
 
 
-def ask_codex_live(project, prompt, proc_holder, progress=None):
+def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
+    spec = spec_of(agent)
     lock = threading.Lock()
     st = {"thread": None, "turn": None, "done": False, "id": 10, "waiting": [], "asked": {},
           "text": "", "final": "", "error": None, "started": False}
@@ -627,8 +715,8 @@ def ask_codex_live(project, prompt, proc_holder, progress=None):
     options = {"cwd": project["path"], "sandbox": sandbox_arg(CONFIG["codex_new_args"])}
     if auto:  # the same as `codex exec --approve-for-me`
         options.update(approvalPolicy="on-request", approvalsReviewer="auto_review", sandbox="workspace-write")
-    if CONFIG.get("codex_model"):
-        options["model"] = CONFIG["codex_model"]
+    if spec.get("model"):
+        options["model"] = spec["model"]
 
     def on_response(ev):
         n, error = ev["id"], ev.get("error")
@@ -644,7 +732,7 @@ def ask_codex_live(project, prompt, proc_holder, progress=None):
             finish()
         elif n == 0:
             send({"method": "initialized"})
-            tid = project["sessions"].get("codex")
+            tid = project["sessions"].get(agent)
             if tid:
                 send({"id": 1, "method": "thread/resume", "params": {"threadId": tid, "excludeTurns": True, **options}})
             else:
@@ -652,12 +740,12 @@ def ask_codex_live(project, prompt, proc_holder, progress=None):
         elif n == 1:
             st["thread"] = ev["result"]["thread"]["id"]
             params = {"threadId": st["thread"], "input": user_input(prompt)}
-            if CONFIG.get("codex_effort"):
-                params["effort"] = CONFIG["codex_effort"]
+            if spec.get("effort"):
+                params["effort"] = spec["effort"]
             st["started"] = True
             send({"id": 2, "method": "turn/start", "params": params})
         elif n == 2:
-            project["sessions"]["codex"] = st["thread"]
+            project["sessions"][agent] = st["thread"]
             with lock:
                 st["turn"] = ev["result"]["turn"]["id"]
                 waiting, st["waiting"] = st["waiting"], []
@@ -712,22 +800,23 @@ def ask_codex_live(project, prompt, proc_holder, progress=None):
     return text.strip()
 
 
-def ask_codex_exec(project, prompt, proc_holder, progress=None):
+def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
+    spec = spec_of(agent)
     fd, last_file = tempfile.mkstemp(prefix="bridge-codex-", suffix=".txt")
     os.close(fd)
     try:
         cmd = [find_cli("codex"), "exec", "--json", "--skip-git-repo-check",
                "--output-last-message", last_file]
-        if CONFIG.get("codex_model"):
-            cmd += ["-m", CONFIG["codex_model"]]
-        if CONFIG.get("codex_effort"):
-            cmd += ["-c", f"model_reasoning_effort={CONFIG['codex_effort']}"]
+        if spec.get("model"):
+            cmd += ["-m", spec["model"]]
+        if spec.get("effort"):
+            cmd += ["-c", f"model_reasoning_effort={spec['effort']}"]
         new_args = CONFIG["codex_new_args"]
         if auto_commands():
             # --approve-for-me runs in the workspace-write sandbox itself and can't be combined with --sandbox.
             cmd.append("--approve-for-me")
             new_args = without_flag(new_args, "--sandbox", "-s")
-        tid = project["sessions"].get("codex")
+        tid = project["sessions"].get(agent)
         if tid:
             cmd += ["resume", tid, *CONFIG["codex_resume_args"], "-"]
         else:
@@ -748,8 +837,8 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None):
             if not isinstance(ev, dict):
                 continue
             new_id = ev.get("thread_id") or ev.get("session_id") or (ev.get("msg") or {}).get("session_id")
-            if new_id and not project["sessions"].get("codex"):
-                project["sessions"]["codex"] = new_id
+            if new_id and not project["sessions"].get(agent):
+                project["sessions"][agent] = new_id
             item = ev.get("item") or {}
             if ev.get("type") == "item.completed" and item.get("type") in ("agent_message", "assistant_message"):
                 last_text = item.get("text") or last_text
@@ -768,7 +857,55 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None):
             pass
 
 
-ASK = {"claude": ask_claude, "codex": ask_codex}
+def run_command(command, cwd, proc_holder, minutes=10):
+    """Run a command for a plain model and return what it printed."""
+    kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
+    proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **kwargs)
+    proc_holder["proc"] = proc
+    if proc_holder.get("stopped"):
+        kill_tree(proc)
+    try:
+        out, end = proc.communicate(timeout=minutes * 60)[0], f"exit code {proc.returncode}"
+    except subprocess.TimeoutExpired:
+        kill_tree(proc)
+        try:
+            out = proc.communicate(timeout=10)[0]
+        except subprocess.TimeoutExpired:  # something it started still holds the output
+            out = ""
+        end = f"stopped after {minutes} minutes"
+    finally:
+        proc_holder["proc"] = None
+    return f"{out.strip()}\n({end})".strip()
+
+
+def chat_file(pid, agent, sid):
+    return HOME / "chats" / f"{pid}-{agent}-{sid}.json"
+
+
+def ask_llm(project, system, message, proc_holder, progress, agent, mode):
+    spec = spec_of(agent)
+    sid = project["sessions"].get(agent)
+    if not sid or not re.fullmatch(r"[0-9a-f]{12}", sid):
+        sid = project["sessions"][agent] = uuid.uuid4().hex[:12]
+    # Discuss mode is for talking: a plain model gets no tool that could change something.
+    access = spec.get("access", "read") if mode == "build" else "read"
+    run = None
+    if access == "full" and auto_commands():
+        def run(command):
+            return run_command(command, project["path"], proc_holder)
+    return llm.ask(spec, KEYS.get(agent, spec["url"]), project["path"], system, message,
+                   chat_file(project["id"], agent, sid), proc_holder, progress or (lambda text: None),
+                   write=access in ("edit", "full"), run=run, timeout=CONFIG["timeout_minutes"] * 60)
+
+
+def run_agent(agent, project, system, message, proc_holder, progress, mode):
+    """Give an agent a message with the rules for it (system) and return its reply."""
+    kind = spec_of(agent)["kind"]
+    if kind == "llm":
+        return ask_llm(project, system, message, proc_holder, progress, agent, mode)
+    ask = ask_claude if kind == "claude" else ask_codex
+    return ask(project, f"{system}\n\n{message}", proc_holder, progress, agent)
 
 
 # ---------------------------------------------------------------- relay worker
@@ -778,7 +915,6 @@ class Lane:
 
     def __init__(self, worker, agent):
         self.worker, self.pid, self.agent = worker, worker.pid, agent
-        self.other = OTHER[agent]
         self.jobs = queue.Queue()
         self.lock = threading.Lock()
         self.job = None        # what the agent works on now
@@ -815,9 +951,11 @@ class Lane:
             job = self.job
             if job:
                 job["holder"]["stopped"] = True
-        proc = job and job["holder"].get("proc")
-        if proc:
-            kill_tree(proc)
+        if job:
+            if job["holder"].get("cancel"):
+                job["holder"]["cancel"]()
+            if job["holder"].get("proc"):
+                kill_tree(job["holder"]["proc"])
 
     def loop(self):
         while True:
@@ -829,22 +967,31 @@ class Lane:
                 self.handle(job)
             except Exception as e:  # never let the lane die
                 if job["holder"].get("stopped"):
-                    self.say("user", f"{AGENTS[self.agent]} stopped.", "info", sender="bridge")
+                    self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
                 else:
                     self.say("user", f"Error: {e}", "error", sender="bridge")
             finally:
                 with self.lock:
                     self.job = None
 
-    def say(self, to, text, kind="message", sender=None, live=False):
-        add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live)
+    def say(self, to, text, kind="message", sender=None, live=False, changed=None):
+        add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed)
 
     @staticmethod
     def sender(job):
-        return "the user" if job["sender"] == "user" else AGENTS[job["sender"]]
+        return "the user" if job["sender"] == "user" else name_of(job["sender"])
 
-    def rules(self, mode):
-        other = AGENTS[self.other]
+    def others(self, p=None):
+        """The teammates, starting with the one whose turn is next."""
+        team = team_of(p or read_project(self.pid) or {})
+        i = team.index(self.agent) + 1 if self.agent in team else 0
+        return [a for a in team[i:] + team[:i] if a != self.agent]
+
+    def rules(self, mode, others=None):
+        others = self.others() if others is None else others
+        if not others:
+            return (SOLO_RULES[mode] + SOLO_ASK).format(ask=ASK_MARK)
+        other = AGENTS[others[0]] if len(others) == 1 else "your teammates"
         return MODE_RULES[mode].format(other=other, done=DONE_MARK, ask=ASK_MARK)
 
     def progress(self, text):
@@ -853,28 +1000,50 @@ class Lane:
         self.activity = (self.activity + [{"t": time.time(), "text": text}])[-8:]
 
     def handle(self, job):
-        agent, other = self.agent, self.other
+        agent = self.agent
         p = read_project(self.pid)
-        if p is None:
+        if p is None or agent not in AGENTS:
             return
+        others = self.others(p)
+        names = [AGENTS[a] for a in others]
+        relay = job["relay"] and bool(others)
         first = not p["sessions"].get(agent)
-        name, mark = AGENTS[other], note_mark(AGENTS[other])
-        parts = [self.rules(job["mode"]), LIVE_RULE.format(other=name)]
-        if job["relay"]:
-            parts.append(NOTE_RULE.format(other=name, mark=mark))
+        plain = spec_of(agent)["kind"] == "llm"
+        local = spec_of(agent).get("service") in LOCAL  # mostly small models: one simple thing at a time
+        many = len(others) > 1
+        name = "your teammates" if many else names[0] if names else "the next AI"
+        mark = f"[TO NAME] (NAME is {' or '.join(n.upper() for n in names)})" if many else note_mark(name)
+        team_rule = TEAM_RULE.format(me=AGENTS[agent], next=names[0], roster="; ".join(
+            f"{AGENTS[a]} ({abilities(a)})" for a in others)) if others else ""
+        parts = [self.rules(job["mode"], others), LIVE_RULE.format(other=name) if others else SOLO_LIVE]
+        if relay and not local:
+            parts.append(NOTE_RULE.format(other="that teammate" if many else name, mark=mark))
+        if others and (many or plain or spec_of(others[0])["kind"] == "llm"):
+            parts.append(team_rule)
         if job.get("together"):
-            parts.append(TOGETHER.format(other=name, mark=mark))
-        parts.append(REPLY_RULE.format(other=name))
-        prompt = f"{' '.join(parts)}\n\n[From {self.sender(job)}]\n{job['text']}"
-        if first:
-            pre = PREAMBLE.format(me=AGENTS[agent], other=name, project=p["name"], path=p["path"], done=DONE_MARK)
-            prompt = pre + "\n" + prompt
+            parts.append(TOGETHER.format(other=name, mark=mark, lead=AGENTS[team_of(p)[0]]))
+        parts.append(REPLY_RULE.format(other="NAME (the teammate)" if many else name))
+        system = " ".join(parts)
+        if plain:  # it gets its instructions anew each time
+            team_parts = [team_rule] + parts[2:-1] if others else []
+            system = PLAIN_RULES.format(
+                me=AGENTS[agent], project=p["name"], work=PLAIN_WORK[job["mode"]], ask=ASK_MARK,
+                diagram="" if local else PLAIN_DIAGRAM,
+                check="Never ask the user to test or confirm your work: ask a teammate. " if others else "",
+                team=" ".join(dict.fromkeys(team_parts)), done=PLAIN_DONE[job["mode"]].format(done=DONE_MARK) if others else "")
+        elif first:
+            system = (PREAMBLE if others else SOLO_PREAMBLE).format(me=AGENTS[agent], other=" and ".join(names), project=p["name"],
+                                     others_are="other AI agents" if many else "another AI coding agent",
+                                     path=p["path"], done=DONE_MARK) + "\n" + system
+        seen = len(p["messages"])
+        missed = self.missed(p, job) if many else ""
+        message = f"{missed}[From {self.sender(job)}]\n{job['text']}"
 
         def notes(text):
-            """Pass notes in the agent's running commentary to the other agent at once."""
-            for note in split_notes(text, AGENTS[other]):
-                if job["relay"] and not job["holder"].get("stopped") and self.worker.take_hop():
-                    self.pass_on(job, note, kind="note")
+            """Pass notes in the agent's running commentary to the teammates at once."""
+            for to, note in [] if local else split_notes(text, names):
+                if relay and not job["holder"].get("stopped") and self.worker.take_hop():
+                    self.pass_on(job, others[names.index(to)], note, kind="note")
 
         def interim(text):
             if text:
@@ -882,40 +1051,82 @@ class Lane:
 
         job["holder"].update(notes=notes, interim=interim, late=self.jobs.put)
         try:
-            reply = ASK[agent](p, prompt, job["holder"], self.progress)
+            reply = run_agent(agent, p, system, message, job["holder"], self.progress, job["mode"])
+            update_project(self.pid, lambda q: q.setdefault("seen", {}).update({agent: seen}))
         finally:
             sid = p["sessions"].get(agent)
             if sid:  # only this agent's: the other one may have saved its own meanwhile
                 update_project(self.pid, lambda q: q["sessions"].update({agent: sid}))
         if job["holder"].get("stopped"):
-            self.say("user", f"{AGENTS[agent]} stopped.", "info", sender="bridge")
+            self.say("user", f"{name_of(agent)} stopped.", "info", sender="bridge")
             return
+        changed = job["holder"].get("changed") if plain and abilities(agent) != ACCESS["read"] and job["mode"] == "build" else None
+        facts = None if changed is None else FACTS.format(
+            who=AGENTS.get(agent, "It"), what="changed " + ", ".join(changed[:20]) if changed else "changed no files with its tools")
         question, reply = split_ask(reply)
+        if question and relay and local and self.worker.take_hop():
+            # Small models ask a lot. A teammate answers, or asks the user if it is really the user's choice.
+            self.pass_on(job, others[0], f"{reply}\n\n{facts or ''}\n{ANSWER_IT.format(ask=ASK_MARK)}",
+                         shown=reply, changed=changed)
+            return
         done = question is None and reply.rstrip().endswith(DONE_MARK)
         if question:
-            self.say("user", reply, "question")
-            self.say("user", f"{AGENTS[agent]} is waiting for your answer. Reply below to continue.",
+            self.say("user", reply, "question", changed=changed)
+            self.say("user", f"{name_of(agent)} is waiting for your answer. Reply below to continue.",
                      "info", sender="bridge")
             return
-        # In Build mode one agent's [DONE] is checked by the other before the relay stops.
-        confirm = job["relay"] and done and job["mode"] == "build" and not job.get("confirming")
-        wants_relay = job["relay"] and (not done or confirm)
+        # In Build mode one agent's [DONE] is checked by another before the relay stops.
+        confirm = relay and done and job["mode"] == "build" and not job.get("confirming")
+        wants_relay = relay and (not done or confirm)
         if wants_relay and self.worker.take_hop():
-            text = reply
+            text, to = reply, others[0]
+            called = [n for n, _ in split_notes(reply, names)]
+            if called:
+                to = others[names.index(called[-1])]
             if confirm:
+                # The best placed teammate checks: one that can run the tests, else one that can see the files.
+                to = max(others, key=lambda a: list(ACCESS.values()).index(abilities(a)))
                 text = reply + "\n\n" + CONFIRM_DONE.format(who=AGENTS[agent], done=DONE_MARK)
-            self.pass_on(job, text, shown=reply or "(empty reply)", confirming=confirm)
+            if facts:
+                text += "\n\n" + facts
+            self.pass_on(job, to, text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
             return
-        self.say("user", reply or "(empty reply)")
+        self.say("user", reply or "(empty reply)", changed=changed)
         if wants_relay and not done:
             self.say("user", "Hop limit reached, so the relay paused. Send a message to continue.",
                      "info", sender="bridge")
 
-    def pass_on(self, job, text, shown=None, kind="message", confirming=False):
-        """Send text to the other agent: into its current work if it is busy, else as a new job."""
-        lane = self.worker.lanes[self.other]
-        self.say(self.other, shown or text, kind, live=lane.job is not None)
+    def missed(self, p, job, limit=9000):
+        """What the team and the user said since this agent's last turn, that wasn't sent to it."""
+        agent, messages = self.agent, p["messages"]
+        new = agent not in (p.get("seen") or {}) and not p["sessions"].get(agent)  # it may have joined later
+        since = (p.get("seen") or {}).get(agent, len(messages) if p["sessions"].get(agent) else 0)
+        out = []
+        for m in reversed(messages[since:]):
+            if m["from"] in ("bridge", agent) or m["to"] == agent or m["kind"] == "error":
+                continue
+            if m["to"] in ("all", "both") and (not new or m["text"] == job["text"]):
+                continue
+            text = m["text"].replace(DONE_MARK, "").strip()
+            text = text if len(text) <= 3000 else text[:3000] + " ... (shortened)"
+            out.append(f"{name_of(m['from'])} to {name_of(m['to'])}: {text}")
+            limit -= len(text)
+            if limit < 0:
+                break
+        return MISSED.format(text="\n\n".join(reversed(out))) if out else ""
+
+    def pass_on(self, job, to, text, shown=None, kind="message", confirming=False, changed=None):
+        """Send text to another agent: into its current work if it is busy, else as a new job."""
+        lane = self.worker.lane(to)
+        self.say(to, shown or text, kind, live=lane.job is not None, changed=changed)
         lane.deliver(new_job(self.agent, text, job["relay"], job["mode"], confirming=confirming))
+
+
+def name_of(who):
+    """The name of an agent, also of one that was removed."""
+    if who in ("user", "all", "both"):
+        return "the user" if who == "user" else "everyone"
+    return AGENTS.get(who) or (CONFIG["ais"].get(who) or {}).get("name", who)
 
 
 def new_job(sender, text, relay, mode, confirming=False, together=False):
@@ -928,7 +1139,13 @@ class ProjectWorker:
         self.pid = pid
         self.hops = 0  # relays and notes left; shared, so two agents can't multiply them
         self.lock = threading.Lock()
-        self.lanes = {a: Lane(self, a) for a in AGENTS}
+        self.lanes = {}
+
+    def lane(self, agent):
+        with self.lock:
+            if agent not in self.lanes:
+                self.lanes[agent] = Lane(self, agent)
+            return self.lanes[agent]
 
     def take_hop(self):
         with self.lock:
@@ -938,26 +1155,28 @@ class ProjectWorker:
             return True
 
     def submit(self, target, sender, text, relay, max_hops, mode):
-        """Send a message to "claude", "codex" or "both". Returns how each agent got it."""
+        """Send a message to one agent or to "all" of the team. Returns how each agent got it."""
         with self.lock:
             self.hops = max_hops
-        targets = list(AGENTS) if target == "both" else [target]
-        return {a: self.lanes[a].deliver(new_job(sender, text, relay, mode, together=target == "both" and relay))
+        together = target in ("all", "both")
+        targets = team_of(read_project(self.pid) or {}) if together else [target]
+        together = together and len(targets) > 1
+        return {a: self.lane(a).deliver(new_job(sender, text, relay, mode, together=together and relay))
                 for a in targets}
 
     def stop(self, agent=None):
-        for a, lane in self.lanes.items():
+        for a, lane in list(self.lanes.items()):
             if agent in (None, a):
                 lane.stop()
 
     def working(self):
         return [{"agent": a, "started": lane.started, "now": time.time(), "activity": lane.activity}
-                for a, lane in self.lanes.items() if lane.job is not None]
+                for a, lane in list(self.lanes.items()) if lane.job is not None]
 
     @property
     def status(self):
-        names = [AGENTS[a] for a, lane in self.lanes.items() if lane.busy]
-        return f"{' and '.join(names)} {'are' if len(names) > 1 else 'is'} working..." if names else "idle"
+        names = [name_of(a) for a, lane in list(self.lanes.items()) if lane.busy]
+        return f"{', '.join(names[:-1])}{' and ' if names[1:] else ''}{names[-1]} {'are' if len(names) > 1 else 'is'} working..." if names else "idle"
 
 
 WORKERS = {}
@@ -976,8 +1195,93 @@ def worker_for(pid):
 LOOPBACK = ("127.0.0.1", "localhost", "::1")
 
 
+CONFIG_LOCK = threading.RLock()
+
+
+def public_ais():
+    """Every AI for the page: the built-in ones, yours, and removed ones (their messages still need a name)."""
+    out = [{"id": k, "name": v, "kind": k, "builtin": True} for k, v in CLIS.items()]
+    for k, a in CONFIG["ais"].items():
+        out.append({**{x: a.get(x) for x in ("name", "kind", "service", "url", "model", "effort", "access", "context",
+                                             "removed")},
+                    "id": k, "has_key": a["kind"] == "llm" and bool(KEYS.get(k, a["url"]))})
+    return out
+
+
+def change_ais(data):
+    """Add, change or remove an AI, or list the models of a service. ValueError says what is wrong."""
+    action, aid = data.get("action"), str(data.get("id") or "")
+    old = CONFIG["ais"].get(aid)
+    if aid and (not old or old.get("removed")):
+        raise ValueError("That AI doesn't exist.")
+    if action == "remove" and aid:
+        if any(aid in w.lanes and w.lanes[aid].busy for w in list(WORKERS.values())):
+            raise ValueError(f"{old['name']} is working. Stop it first.")
+        with CONFIG_LOCK:
+            save_config({"ais": {**CONFIG["ais"], aid: {**old, "removed": True}}})
+            load_agents()
+        KEYS.put(aid, "", "")
+        return {"ok": True}
+    if action not in ("save", "models"):
+        raise ValueError("bad request")
+
+    kind = data.get("kind")
+    new = {"kind": kind, "model": str(data.get("model") or "").strip()}
+    if len(new["model"]) > 200 or any(c.isspace() for c in new["model"]) or new["model"].startswith("-"):
+        raise ValueError("That isn't a model name.")
+    key = ""
+    if kind == "llm":
+        service = data.get("service")
+        if service not in llm.SERVICES:
+            raise ValueError("Pick a service.")
+        new.update(service=service, url=llm.check_url(str(data.get("url") or llm.SERVICES[service]["url"])))
+        key = str(data.get("key") or "").strip()
+        if key and (len(key) > 1000 or not key.isascii() or not key.isprintable() or " " in key):
+            raise ValueError("That isn't a valid key.")
+        if action == "models":
+            # A stored key is only used for the address it was given for.
+            return {"models": llm.list_models(service, new["url"], key or KEYS.get(aid, new["url"]))}
+        if not new["model"]:
+            raise ValueError("Pick a model.")
+        if data.get("access") not in ACCESS:
+            raise ValueError("Pick what it may do.")
+        try:
+            context = int(data.get("context") or 0)
+        except (TypeError, ValueError):
+            context = -1
+        if context and not 2000 <= context <= 2_000_000:
+            raise ValueError("Memory must be between 2000 and 2000000 tokens.")
+        new.update(access=data["access"], context=context)
+    elif kind in CLIS:
+        new["effort"] = str(data.get("effort") or "")
+        if new["effort"] and new["effort"] not in EFFORTS[kind]:
+            raise ValueError("Unknown effort level.")
+    else:
+        raise ValueError("Pick a service.")
+
+    new["name"] = " ".join(str(data.get("name") or "").split())
+    if not re.fullmatch(r"[^\W_][\w .+-]{0,23}", new["name"]):
+        raise ValueError("Give it a name of at most 24 letters, digits, spaces, dots or dashes.")
+    with CONFIG_LOCK:
+        taken = {n.lower() for k, n in AGENTS.items() if k != aid} | {"you", "user", "the user", "bridge", "all", "both",
+                                                                     "everyone", "name"}
+        if new["name"].lower() in taken:
+            raise ValueError("That name is already used. Pick another one.")
+        aid = aid or "ai-" + uuid.uuid4().hex[:8]
+        if kind == "llm" and (key or not old or old.get("url") != new["url"]):
+            KEYS.put(aid, new["url"], key)
+        save_config({"ais": {**CONFIG["ais"], aid: new}})
+        load_agents()
+    return {"ok": True, "id": aid}
+
+
 def save_config(new):
     """Change settings now and in config.json, keeping what else is in the file."""
+    with CONFIG_LOCK:
+        write_config(new)
+
+
+def write_config(new):
     CONFIG.update(new)
     saved = {}
     if CONFIG_FILE.exists():
@@ -1037,7 +1341,10 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(html)
         elif path == "/api/projects":
             self.send_json({"projects": list_projects(),
-                            "clis": {k: bool(shutil.which(k)) for k in AGENTS},
+                            "clis": {k: bool(shutil.which(k)) for k in CLIS},
+                            "ais": public_ais(),
+                            "services": {k: {"name": v["name"], "url": v["url"], "local": v.get("local", False)}
+                                         for k, v in llm.SERVICES.items()},
                             "settings": {k: CONFIG.get(k, "") for k in SETTING_KEYS},
                             "efforts": EFFORTS,
                             "version": VERSION})
@@ -1049,6 +1356,7 @@ class Handler(BaseHTTPRequestHandler):
             if p is None:
                 return self.send_json({"error": "not found"}, 404)
             w = WORKERS.get(pid)
+            p["team"] = team_of(p)
             p["status"] = w.status if w else "idle"
             p["working"] = w.working() if w else []
             self.send_json(p)
@@ -1091,6 +1399,12 @@ class Handler(BaseHTTPRequestHandler):
             save_config(new)
             return self.send_json({"ok": True, "settings": new})
 
+        if parts == ["api", "ais"]:
+            try:
+                return self.send_json(change_ais(data))
+            except (ValueError, llm.ServiceError) as e:
+                return self.send_json({"error": str(e)}, 400)
+
         if parts == ["api", "phone"]:
             action = data.get("action")
             if action == "connect":
@@ -1121,19 +1435,21 @@ class Handler(BaseHTTPRequestHandler):
 
         if len(parts) == 4 and parts[:2] == ["api", "projects"]:
             pid, action = parts[2], parts[3]
-            if read_project(pid) is None:
+            p = read_project(pid)
+            if p is None:
                 return self.send_json({"error": "not found"}, 404)
             if action == "send":
                 target = data.get("to")
                 text = (data.get("text") or "").strip()
-                if (target not in AGENTS and target != "both") or not text:
-                    return self.send_json({"error": "Pick Claude, Codex or both and write a message."}, 400)
+                target = "all" if target == "both" else target
+                if target not in (*team_of(p), "all") or not text:
+                    return self.send_json({"error": "Pick an AI of this project's team and write a message."}, 400)
                 relay = bool(data.get("relay", True))
                 hops = int(data.get("max_hops") or CONFIG["default_max_hops"])
                 mode = data.get("mode") if data.get("mode") in MODES else "build"
                 update_project(pid, lambda p: p.update({"mode": mode}))
                 w = worker_for(pid)
-                live = any(w.lanes[a].job for a in ([target] if target in AGENTS else AGENTS))
+                live = any(w.lane(a).job for a in (team_of(p) if target == "all" else [target]))
                 add_message(pid, "user", target, text, live=live)
                 how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode)
                 return self.send_json({"ok": True, "delivery": how})
@@ -1143,17 +1459,29 @@ class Handler(BaseHTTPRequestHandler):
                 add_message(pid, "bridge", "user",
                             f"Stop requested{f' for {AGENTS[agent]}' if agent else ''}.", kind="info")
                 return self.send_json({"ok": True})
+            if action == "team":
+                team = data.get("team")
+                if not isinstance(team, list) or not team or any(a not in AGENTS for a in team):
+                    return self.send_json({"error": "Pick at least one AI."}, 400)
+                team = list(dict.fromkeys(team))
+                update_project(pid, lambda p: p.update({"team": team}))
+                return self.send_json({"ok": True, "team": team})
             if action == "reset":
                 agent = data.get("agent")
                 if agent not in AGENTS:
                     return self.send_json({"error": "bad agent"}, 400)
-                update_project(pid, lambda p: p["sessions"].update({agent: None}))
+
+
+                def forget(p):
+                    p["sessions"][agent] = None
+                    p.setdefault("seen", {})[agent] = len(p["messages"])
+                update_project(pid, forget)
                 add_message(pid, "bridge", "user",
                             f"{AGENTS[agent]} will start a fresh session next time.", kind="info")
                 return self.send_json({"ok": True})
             if action == "session":
                 agent, sid = data.get("agent"), (data.get("session_id") or "").strip()
-                if agent not in AGENTS or not sid:
+                if agent not in AGENTS or spec_of(agent)["kind"] == "llm" or not sid:
                     return self.send_json({"error": "bad request"}, 400)
                 update_project(pid, lambda p: p["sessions"].update({agent: sid}))
                 add_message(pid, "bridge", "user",
@@ -1186,7 +1514,7 @@ class PhoneHandler(Handler):
 
     def let_in(self):
         path = urlparse(self.path).path.rstrip("/")
-        blocked = "/" + path.strip("/") in ("/api/phone", "/api/quit")
+        blocked = "/" + path.strip("/") in ("/api/phone", "/api/quit", "/api/ais")
         signed_in = PHONE.serves(self.server) and PHONE.signed_in(self.headers.get("Cookie"))
         if signed_in and not blocked:
             return True
@@ -1339,7 +1667,7 @@ def main():
         PHONE.start(PhoneHandler)
     url = f"http://{host}:{port}"
     print(f"Agent Bridge is running at {url}  (data in {HOME})")
-    for k in AGENTS:
+    for k in CLIS:
         if not shutil.which(k):
             print(f"Note: `{k}` command not found yet. See README.md to install it.")
 

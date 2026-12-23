@@ -1,0 +1,401 @@
+"""Tests for teams of any size and for plain models, against a pretend model service.
+Run: python tests/test_team.py"""
+import json
+import os
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+os.environ["AGENT_BRIDGE_HOME"] = tempfile.mkdtemp()
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import bridge as b  # noqa: E402
+import llm  # noqa: E402
+
+SEEN = []      # (path, headers, body) of every request
+ANSWERS = []   # what to answer next: a dict (message), ("status", code, text), ("hang",) or ("cut",)
+
+
+class Service(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        SEEN.append((self.path, dict(self.headers), None))
+        self.reply({"models": [{"name": "tiny:1b"}]} if self.path == "/api/tags" else {"data": [{"id": "models/big"}]})
+
+    def reply(self, obj, status=200):
+        raw = json.dumps(obj).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(raw)))
+        self.end_headers()
+        self.wfile.write(raw)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        SEEN.append((self.path, dict(self.headers), body))
+        if self.path == "/api/show":
+            return self.reply({"model_info": {"x.context_length": 8192}, "capabilities": ["completion", "tools"]})
+        a = ANSWERS.pop(0)
+        if isinstance(a, tuple) and a[0] == "status":
+            return self.reply({"error": {"message": a[2]}}, a[1])
+        self.send_response(200)
+        self.send_header("Content-Type", "application/x-ndjson" if self.path == "/api/chat" else "text/event-stream")
+        self.end_headers()
+        if isinstance(a, tuple):
+            self.wfile.flush()
+            if a[0] == "hang":
+                time.sleep(20)
+            return
+        if self.path == "/api/chat":
+            for part in ({"message": {"content": a.get("content", ""), "tool_calls": [
+                    {"function": {"name": n, "arguments": x}} for n, x in a.get("calls", [])]}}, {"done": True}):
+                self.wfile.write(json.dumps(part).encode() + b"\n")
+            return
+        parts = [{"content": c} for c in a.get("content", "")]  # one letter at a time
+        for i, (n, x) in enumerate(a.get("calls", [])):
+            x = json.dumps(x)
+            parts += [{"tool_calls": [{"index": i, "id": f"c{i}", "function": {"name": n, "arguments": ""}}]},
+                      {"tool_calls": [{"index": i, "function": {"arguments": x[:5]}}]},
+                      {"tool_calls": [{"index": i, "function": {"arguments": x[5:]}}]}]
+        for p in parts:
+            self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": p}]}).encode() + b"\n\n")
+        self.wfile.write(b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n')
+
+
+SERVER = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+SERVER.daemon_threads = True
+threading.Thread(target=SERVER.serve_forever, daemon=True).start()
+URL = f"http://127.0.0.1:{SERVER.server_address[1]}"
+
+
+def add(name, service="custom", **more):
+    return b.change_ais({"action": "save", "kind": "llm", "service": service, "url": URL, "model": "m",
+                         "access": "edit", "name": name, **more})["id"]
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        SEEN.clear()
+        ANSWERS.clear()
+        b.save_config({"ais": {}})
+        b.load_agents()
+        self.dir = Path(tempfile.mkdtemp())
+        self.nudge = False
+        real = llm.Tools.__init__
+
+        def init(tools, *a, **k):  # a reply without tools gets one nudge; only one test is about that
+            real(tools, *a, **k)
+            tools.used = 0 if self.nudge else 1
+        llm.Tools.__init__ = init
+        self.addCleanup(setattr, llm.Tools, "__init__", real)
+
+    def project(self, *team):
+        p = {"id": os.urandom(4).hex(), "name": "t", "path": str(self.dir), "messages": [], "team": list(team),
+             "sessions": {"claude": None, "codex": None}}
+        b.write_project(p)
+        return b.worker_for(p["id"])
+
+    def wait(self, w, seconds=15):
+        end = time.time() + seconds
+        time.sleep(0.1)
+        while w.status != "idle" and time.time() < end:
+            time.sleep(0.02)
+        time.sleep(0.1)
+        self.assertEqual(w.status, "idle")
+        return b.read_project(w.pid)
+
+    def say(self, w, to, text, relay=False, hops=9, mode="build"):
+        b.add_message(w.pid, "user", to, text)
+        return w.submit(to, "user", text, relay, hops, mode)
+
+
+class PlainModel(Base):
+    def test_works_with_files_and_remembers(self):
+        for service in ("custom", "ollama"):
+            with self.subTest(service):
+                SEEN.clear()
+                (self.dir / "src/a.py").unlink(missing_ok=True)
+                a = add("M " + service, service)
+                w = self.project(a)
+                ANSWERS[:] = [{"content": "Let me write.", "calls": [("write_file", {"path": "src/a.py", "content": "x = 1\n"})]},
+                              {"calls": [("read_file", {"path": "src/a.py"}), ("list_files", {})]},
+                              {"content": "Made it."}, {"content": "You said go."}]
+                self.say(w, a, "go")
+                p = self.wait(w)
+                self.assertEqual(p["messages"][-1]["text"], "Made it.")
+                self.assertEqual((self.dir / "src/a.py").read_text(), "x = 1\n")
+                chats = [x[2] for x in SEEN if x[2] and "messages" in x[2]]
+                self.assertEqual([m["content"] for m in chats[2]["messages"][-2:]], ["x = 1", "src/a.py"])
+                self.say(w, a, "what did I say?")
+                self.wait(w)
+                last = [x[2] for x in SEEN if x[2] and "messages" in x[2]][-1]["messages"]
+                self.assertIn("go", last[1]["content"])
+                self.assertEqual(last[0]["role"], "system")
+                self.assertNotIn('"_i"', json.dumps(last))
+                if service == "ollama":
+                    self.assertEqual(chats[0]["options"]["num_ctx"], 8192)  # no more than the model was made for
+
+    def test_says_what_was_really_changed(self):
+        self.nudge = True
+        x, y = add("Ann"), add("Bob", access="read")
+        w = self.project(x, y)
+        ANSWERS[:] = [{"content": "I fixed it."}, {"content": "Really."}, {"content": "I see. [DONE]"}]
+        self.say(w, x, "fix it", relay=True, mode="build", hops=1)
+        p = self.wait(w)
+        self.assertIn("You used no tool", SEEN[1][2]["messages"][-1]["content"])
+        self.assertIn("Ann changed no files", SEEN[2][2]["messages"][-1]["content"])
+        self.assertEqual([m.get("changed") for m in p["messages"]], [None, [], None])
+        ANSWERS[:] = [{"calls": [("write_file", {"path": "a.txt", "content": "x"})]}, {"content": "Done."}]
+        self.say(w, x, "fix it")
+        self.assertEqual(self.wait(w)["messages"][-1]["changed"], ["a.txt"])
+        ANSWERS[:] = [{"calls": [("write_file", {"path": "b.txt"})]}, {"content": "Here is the code."},
+                      {"calls": [("write_file", {"path": "b.txt", "content": "x"})]}, {"content": "Done."}]
+        self.say(w, x, "again")
+        self.assertEqual(self.wait(w)["messages"][-1]["changed"], ["b.txt"])
+        told = [m["content"] for m in SEEN[-1][2]["messages"]]
+        self.assertTrue(any("write_file also needs: content" in t for t in told))
+        self.assertIn(llm.NUDGE_FAILED, told)
+
+    def test_live_message_and_stop(self):
+        a = add("M")
+        w = self.project(a)
+        gate = threading.Event()
+        real = llm.Tools.list_files
+        llm.Tools.list_files = lambda *x, **k: (gate.wait(5), "files")[1]
+        try:
+            ANSWERS[:] = [{"calls": [("list_files", {})]}, {"content": "blue it is"}]
+            self.say(w, a, "go")
+            time.sleep(0.4)
+            self.assertEqual(self.say(w, a, "make it blue"), {a: "live"})
+            gate.set()
+            self.wait(w)
+        finally:
+            llm.Tools.list_files = real
+        self.assertIn("make it blue", SEEN[-1][2]["messages"][-1]["content"])
+        ANSWERS[:] = [("hang",)]
+        self.say(w, a, "long")
+        time.sleep(0.5)
+        t = time.time()
+        w.stop()
+        p = self.wait(w)
+        self.assertLess(time.time() - t, 3)
+        self.assertEqual(p["messages"][-1]["text"], "M stopped.")
+
+    def test_stop_kills_a_command(self):
+        a = add("M", access="full")
+        w = self.project(a)
+        ANSWERS[:] = [{"calls": [("run_command", {"command": f'"{sys.executable}" -c "import time; time.sleep(30)"'})]}]
+        self.say(w, a, "go")
+        time.sleep(1)
+        t = time.time()
+        w.stop()
+        self.wait(w)
+        self.assertLess(time.time() - t, 6)
+
+    def test_problems(self):
+        a = add("M")
+        w = self.project(a)
+        for answers, want in (([("status", 401, "bad key")], "key was refused"), ([("cut",)], "middle of the reply"),
+                              ([("status", 400, "m does not support tools"), {"content": "just talk"}], "just talk"),
+                              ([("status", 503, "busy"), {"content": "back"}], "back")):
+            ANSWERS[:] = answers
+            self.say(w, a, "go")
+            self.assertIn(want, self.wait(w)["messages"][-1]["text"])
+        ANSWERS[:] = [{"content": '```json\n{"name": "list_files", "arguments": {}}\n```'}, {"content": "ok"}]
+        self.say(w, a, "go")
+        self.assertEqual(self.wait(w)["messages"][-1]["text"], "ok")
+
+    def test_rights(self):
+        def offered(access, mode, commands="auto"):
+            b.CONFIG["commands"] = commands
+            a = add("M", access=access)
+            w = self.project(a)
+            ANSWERS[:] = [{"calls": [("run_command", {"command": "echo hi"})]}, {"content": "x"}]
+            self.say(w, a, "go", mode=mode)
+            self.wait(w)
+            b.change_ais({"action": "remove", "id": a})
+            result = SEEN[-1][2]["messages"][-1]["content"]
+            return {t["function"]["name"] for t in SEEN[-1][2]["tools"]} & {"write_file", "run_command"}, "hi" in result
+        try:
+            self.assertEqual(offered("read", "build"), (set(), False))
+            self.assertEqual(offered("edit", "build"), ({"write_file"}, False))
+            self.assertEqual(offered("full", "build"), ({"write_file", "run_command"}, True))
+            self.assertEqual(offered("full", "discuss"), (set(), False))
+            self.assertEqual(offered("full", "build", "blocked"), ({"write_file"}, False))
+        finally:
+            b.CONFIG["commands"] = "auto"
+
+
+class Files(Base):
+    def test_stays_in_the_project(self):
+        outside = self.dir.parent / "outside.txt"
+        outside.write_text("secret")
+        t = llm.Tools(self.dir)
+        (self.dir / ".env").write_text("KEY=1")
+        for bad in ("../outside.txt", str(outside), ".env", ".ENV", "sub/../../outside.txt", "x/server.pem", ".git/config"):
+            with self.assertRaises(llm.ToolError, msg=bad):
+                t.write_file(bad, "x")
+        try:
+            (self.dir / "link").symlink_to(self.dir.parent, target_is_directory=True)
+        except OSError:
+            pass  # Windows allows links only to some users
+        else:
+            with self.assertRaises(llm.ToolError):
+                t.read_file("link/outside.txt")
+        self.assertNotIn("KEY", t.search("KEY"))
+        self.assertEqual(outside.read_text(), "secret")
+
+    def test_edit(self):
+        t = llm.Tools(self.dir)
+        f = self.dir / "a.txt"
+        f.write_bytes("één\r\ntwo\r\ntwo\r\n".encode())
+        self.assertEqual(t.edit_file("a.txt", "één\ntwo", "1\n2"), "Changed.")
+        self.assertEqual(f.read_bytes(), b"1\r\n2\r\ntwo\r\n")
+        for old in ("nope", ""):
+            with self.assertRaises(llm.ToolError):
+                t.edit_file("a.txt", old, "x")
+
+    def test_never_replaces_a_file_unseen(self):
+        t = llm.Tools(self.dir)
+        f = self.dir / "a.txt"
+        f.write_text("one\ntwo")
+        with self.assertRaises(llm.ToolError):
+            t.write_file("a.txt", "x")
+        t.read_file("a.txt", 1, 1)  # only a part
+        with self.assertRaises(llm.ToolError):
+            t.write_file("a.txt", "x")
+        t.read_file("a.txt")
+        f.write_text("a teammate was here")
+        with self.assertRaises(llm.ToolError):
+            t.write_file("a.txt", "x")
+        t.read_file("a.txt")
+        t.write_file("a.txt", "x")
+        t.write_file("a.txt", "y")
+        self.assertEqual(f.read_text(), "y")
+
+    def test_fit(self):
+        call = {"id": "1", "function": {"name": "x", "arguments": "{}"}}
+        m = []
+        for i in range(30):
+            m += [{"role": "user", "content": f"q{i} " + "u" * 200}, {"role": "assistant", "content": "", "tool_calls": [call]},
+                  {"role": "tool", "content": "t" * 5000}, {"role": "assistant", "content": "a" * 300}]
+        m.append({"role": "user", "content": "now"})
+        for limit in (300, 2000, 20000, 10 ** 6):
+            got = llm.fit(m, limit)
+            self.assertEqual(got[0]["role"], "user")
+            self.assertEqual(got[-1]["content"], "now")
+            self.assertLessEqual(sum(map(llm.size, got)), limit)
+        one = [m[0]] + m[1:3] * 40  # a single long task
+        got = llm.fit(one, 5000)
+        self.assertEqual([x["role"] for x in got[:3]], ["user", "assistant", "tool"])
+
+
+class Team(Base):
+    def test_three_take_turns_and_hear_each_other(self):
+        x, y, z = add("Ann"), add("Bob"), add("Cy")
+        w = self.project(x, y, z)
+        ANSWERS[:] = [{"content": "I start."}, {"content": "I go on."}, {"content": "Third."}, {"content": "All built. [DONE]"},
+                      {"content": "Checked. [DONE]"}]
+        self.say(w, x, "build it", relay=True)
+        p = self.wait(w)
+        self.assertEqual([(m["from"], m["to"]) for m in p["messages"]],
+                         [("user", x), (x, y), (y, z), (z, x), (x, y), (y, "user")])
+        third = SEEN[2][2]["messages"][-1]["content"]
+        self.assertIn("Ann to Bob: I start.", third)
+        self.assertIn("the user to Ann: build it", third)
+        self.assertTrue(third.endswith("I go on.\n\n(Agent Bridge checked: Bob changed no files with its tools in this turn.)"))
+        self.assertIn("Your teammates: Bob (can read and change files); Cy", SEEN[0][2]["messages"][0]["content"])
+        self.assertIn("says the work is finished", SEEN[4][2]["messages"][-1]["content"])
+
+    def test_named_teammate_goes_next(self):
+        x, y, z = add("Ann"), add("Bob"), add("Cy Two")
+        w = self.project(x, y, z)
+        ANSWERS[:] = [{"content": "Plan.\n[TO CY TWO] please check"}, {"content": "Fine. [DONE]"}]
+        self.say(w, x, "go", relay=True, mode="discuss")
+        self.assertEqual([m["to"] for m in self.wait(w)["messages"]], [x, z, "user"])
+
+    def test_a_local_models_question_goes_to_a_teammate(self):
+        x, y = add("Ann", "ollama"), add("Bob")
+        w = self.project(x, y)
+        ANSWERS[:] = [{"content": "Hm. [ASK USER] Which file?"}, {"content": "That one costs money. [ASK USER] Buy it?"}]
+        self.say(w, x, "go", relay=True)
+        p = self.wait(w)
+        self.assertEqual([(m["from"], m["to"], m["kind"]) for m in p["messages"]][1:3],
+                         [(x, y, "message"), (y, "user", "question")])
+        self.assertIn("Answer it or do what is needed", SEEN[-1][2]["messages"][-1]["content"])
+
+    def test_everyone_at_once(self):
+        ids = [add(n) for n in ("Ann", "Bob", "Cy", "Di", "Ed")]
+        w = self.project(*ids)
+        ANSWERS[:] = [{"content": "hi"}] * 5
+        self.assertEqual(set(self.say(w, "all", "hello")), set(ids))
+        self.assertEqual({m["from"] for m in self.wait(w)["messages"]}, {"user", *ids})
+
+    def test_the_best_placed_teammate_checks(self):
+        x, y, z = add("Ann"), add("Bob", access="read"), add("Cy", access="full")
+        w = self.project(x, y, z)
+        ANSWERS[:] = [{"content": "Built. [DONE]"}, {"content": "Good. [DONE]"}]
+        self.say(w, x, "go", relay=True)
+        self.assertEqual([m["from"] for m in self.wait(w)["messages"]], ["user", x, z])
+
+    def test_two_claudes(self):
+        a = b.change_ais({"action": "save", "kind": "claude", "model": "opus", "effort": "low", "name": "Claude Two"})["id"]
+        got = []
+        real, b.run_cli, find, b.find_cli = b.run_cli, None, b.find_cli, lambda n: n
+
+        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False):
+            got.append((cmd, prompt))
+            holder["close"] = lambda: None
+            return 0, json.dumps({"type": "result", "result": "ok", "session_id": f"s{len(got)}"}), ""
+        b.run_cli = cli
+        try:
+            w = self.project("claude", a)
+            self.say(w, a, "x")
+            self.wait(w)
+            self.say(w, "claude", "x")
+            p = self.wait(w)
+        finally:
+            b.run_cli, b.find_cli = real, find
+        self.assertIn("opus", got[0][0])
+        self.assertNotIn("opus", got[1][0])
+        self.assertEqual((p["sessions"][a], p["sessions"]["claude"]), ("s1", "s2"))
+
+
+class Settings(Base):
+    def test_key_is_kept_apart_and_bound_to_its_address(self):
+        a = add("M", key="sk-secret-123")
+        self.assertEqual(b.KEYS.get(a, URL), "sk-secret-123")
+        self.assertNotIn("sk-secret", b.CONFIG_FILE.read_text() + json.dumps(b.public_ais()))
+        if sys.platform == "win32":
+            import base64
+            self.assertNotIn(b"sk-secret", base64.b64decode(json.loads(b.KEYS.file.read_text())[a]["key"]))
+        b.change_ais({"action": "models", "id": a, "kind": "llm", "service": "custom", "url": URL})
+        self.assertEqual(SEEN[-1][1]["Authorization"], "Bearer sk-secret-123")
+        other = URL.replace("127.0.0.1", "localhost")
+        b.change_ais({"action": "models", "id": a, "kind": "llm", "service": "custom", "url": other})
+        self.assertNotIn("Authorization", SEEN[-1][1])
+        add("M", id=a)  # saving without typing the key again keeps it
+        self.assertEqual(b.KEYS.get(a, URL), "sk-secret-123")
+        add("M", id=a, url=other)
+        self.assertIsNone(b.KEYS.get(a, URL) or b.KEYS.get(a, other))
+        b.change_ais({"action": "remove", "id": a})
+        self.assertNotIn(a, b.AGENTS)
+        self.assertEqual(b.name_of(a), "M")
+
+    def test_refuses_bad_input(self):
+        add("Taken")
+        for bad in ({"name": "taken"}, {"name": "Claude"}, {"name": "<b>"}, {"name": ""}, {"url": "http://example.com/v1"},
+                    {"url": "file:///etc/passwd"}, {"model": ""}, {"access": "root"}, {"key": "a\nb"}, {"context": 5}):
+            with self.assertRaises(ValueError, msg=str(bad)):
+                add(**{"name": "New", **bad})
+        for ok in ("http://192.168.1.5:8000/v1", "https://example.com/v1", "http://100.100.1.1/v1", "http://mybox:1234"):
+            llm.check_url(ok)
+
+
+if __name__ == "__main__":
+    unittest.main()

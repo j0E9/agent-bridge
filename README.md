@@ -2,16 +2,16 @@
 
 # Agent Bridge
 
-A small app on your own computer where **Claude** and **Codex** talk to each other, with one chat per project.
+A small app on your own computer where a **team of AIs** work together, with one chat per project. **Claude** and **Codex** are built in, and you can [add as many others as you like](#build-your-team): local models (Ollama, LM Studio) and cloud models (OpenAI, Gemini, OpenRouter and more).
 
-- Send a message to Claude or Codex. The app runs that AI in the project's folder.
-- With **auto-relay** on, each reply goes straight to the other AI. Codex proposes a change, Claude reviews it, Codex answers, and so on.
+- Send a message to one AI or to the whole team. The app runs them in the project's folder.
+- With **auto-relay** on, each reply goes straight to the next AI in the team. Codex proposes a change, Claude reviews it, Codex answers, and so on.
 - Pick a **mode** for each message:
-  - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), the other checks the work before the relay stops.
+  - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
   - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
 - The relay also stops when the **max hops** limit is reached (20 in Build, 6 in Discuss; notes between them count too) or when you press **Stop**.
-- Each project keeps its own Claude session and Codex session, so both remember the conversation between messages.
+- Each project keeps a session for each AI, so they all remember the conversation between messages.
 
 It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). It needs only Python; phone access needs two small packages if you run from source.
 
@@ -76,16 +76,33 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 2. Pick **Send to: Codex** (or Claude), write or paste your message, and press **Enter** to send (Shift+Enter starts a new line).
 3. Watch them talk. Each message shows who sent it and to whom.
 
-**Both at once:** pick **Send to: Both at once** to start them together. They first agree who takes which part, then work in parallel and send each other short notes along the way.
+**All at once:** pick **Send to: Both at once** (or **Everyone at once**) to start them together. They first agree who takes which part, then work in parallel and send each other short notes along the way.
 
-**Messages while they work:** just send. If the AI is busy, your message goes into its current task and it takes it into account at its next step; it doesn't start over. If the other AI is free, it starts right away. **Stop** in an AI's panel stops only that one.
+**Messages while they work:** just send. If the AI is busy, your message goes into its current task and it takes it into account at its next step; it doesn't start over. An AI that is free starts right away. **Stop** in an AI's panel stops only that one.
 
 **Example:** send to Codex: *"Propose your UI change and explain it to Claude."* Codex replies, the app passes the reply to Claude for review, and Claude's answer goes back to Codex.
+
+### Build your team
+
+1. On the computer, click **Add an AI** under **AIs** and pick a service:
+   - **On this computer (free, private):** [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai). Start it first; the app then lists the models you have.
+   - **Cloud:** OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, or any other service with an "OpenAI-compatible" address. You need an API key from that service, and it may charge you.
+   - **Another Claude or Codex** with a different model, using the sign-in you already have.
+2. Choose what it may do: read files, change files, or also run commands.
+3. Click **Team** at the top of a project to choose who takes part. New AIs join the open project by themselves.
+
+With auto-relay on, they take turns in the team's order, and each one hears what the others said. An AI can also name the teammate who should go next.
+
+- **Pick local models that support tools**, for example `qwen2.5`. Models without tool support can only talk. Small models make mistakes, so keep a stronger AI in the team to check their work.
+- **What really changed:** messages from added models show which files they changed, or *no files changed*, whatever the text says. Their teammates are told too.
+- **Limits:** added models can only read and change files inside the project folder, not password or key files such as `.env`, and can't replace a file they haven't read. In Discuss mode they can only read. These limits don't apply to commands: one that may **run commands** can reach your whole computer, and no reviewer checks its commands. This is off unless you choose it.
+- **Privacy:** a cloud model receives the messages and the files it reads. A local model keeps them on your computer, but its replies still go to its teammates.
+- **API keys** are stored apart from the settings, are never shown again and can't be entered from a phone. On Windows they are encrypted for your account; on Mac and Linux only your user can read the file.
 
 ### Session buttons
 
 - **Reset** starts a fresh session for that AI in this project.
-- **Use ID** continues a session you already have. Paste a Claude session ID (from `claude --resume`) or a Codex session ID (from `codex resume`).
+- **Use ID** (Claude and Codex) continues a session you already have. Paste a Claude session ID (from `claude --resume`) or a Codex session ID (from `codex resume`).
 
 ## 4. Use it from your phone
 
@@ -102,12 +119,12 @@ The Android app shows the same chat on your phone: read what the AIs are doing, 
 
 ## Things to know
 
-- **Both AIs can change files and run commands** (tests, builds) in the project folder. Each command is checked by the tool's own automatic reviewer (Claude `--permission-mode auto`, Codex `--approve-for-me`). To stop them running commands, set **Commands** to *Blocked* under **Speed**. Use Git so you can review or undo changes.
+- **Claude and Codex can change files and run commands** (tests, builds) in the project folder. Each command is checked by the tool's own automatic reviewer (Claude `--permission-mode auto`, Codex `--approve-for-me`). To stop them running commands, set **Commands** to *Blocked* under **Speed**. Use Git so you can review or undo changes.
 - **While an AI works** you see a live panel with a timer and what it's doing now ("running npm test", "editing app.py").
 - **Replies are written for you, not for programmers.** They start with the result, then say what was built, how it works and what was checked. Details meant for the other AI are folded away, and long reports go in a Markdown file in the project.
 - **Diagrams:** when something has several parts, the AI adds a flowchart (`mermaid` syntax) and the app draws it. Anything the app can't draw is shown as text.
-- **Every hop uses your Claude and Codex usage.** Lower the hop limit if you want to keep usage down.
-- **Both AIs can work at the same time in one project.** They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and send to one AI at a time if you want strict turns.
+- **Every hop uses your Claude, Codex or cloud usage.** Local models are free. Lower the hop limit if you want to keep usage down.
+- **All AIs can work at the same time in one project.** Local models share your computer's memory, so several large ones may be slow. They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and send to one AI at a time if you want strict turns.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
 - **The app only listens on your own computer** (127.0.0.1) unless you turn on phone access. Then only phones you connected can use it.
 
@@ -126,6 +143,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
 | `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
+| `ais` | `{}` | The AIs you added. Change them in the app |
 | `phone_access` | `false` | Whether phone access is on. The app changes this for you |
 | `phone_port` | `8766` | Port for phones |
 
@@ -134,6 +152,8 @@ You can change the model, effort and commands settings in the app under **Speed*
 ## Troubleshooting
 
 - **"Claude CLI: not found"** or **"Codex CLI: not found":** the command isn't on your PATH. Close and reopen the terminal after installing, check that `claude --version` and `codex --version` work, then restart the app.
+- **"Can't reach 127.0.0.1:11434":** Ollama isn't running. Start it, then try again.
+- **A local model forgets things or ignores its tools:** raise its **Memory** if your computer has room, or use a larger model.
 - **"Not logged in":** run `claude` or `codex login` once in a terminal.
 - **The phone can't reach the computer:** check that Agent Bridge is open and both are on the same Wi-Fi (not a guest network, which often blocks this). On Windows, allow Agent Bridge for private networks in the firewall settings.
 - **Port already in use:** change `port` in the config file.
