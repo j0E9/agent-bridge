@@ -43,11 +43,11 @@
   #jump { position:absolute; bottom:14px; left:50%; transform:translateX(-50%); border-radius:16px; padding:5px 14px;
           font-size:13px; box-shadow:0 2px 8px rgba(0,0,0,.25); }
   .msg { max-width:900px; margin:0 auto 14px; padding:10px 14px; border-radius:8px; background:var(--panel); border:1px solid var(--line); border-left:4px solid var(--user); }
-  .msg.claude { border-left-color:var(--claude); } .msg.codex { border-left-color:var(--codex); }
+  .msg.ai { border-left-color:var(--who); }
   .msg.bridge { background:transparent; border:none; padding:2px 14px; color:var(--muted); font-size:13px; }
   .msg.error { color:var(--err); }
   .meta { font-size:12px; color:var(--muted); margin-bottom:4px; }
-  .meta b.claude { color:var(--claude); } .meta b.codex { color:var(--codex); }
+  .meta b.ai { color:var(--who); }
   .body { word-wrap:break-word; overflow-wrap:anywhere; }
   .msg.bridge .body, .msg.user .body { white-space:pre-wrap; }
   .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
@@ -84,7 +84,7 @@
   #working .lane { padding:10px 14px; border:1px dashed var(--line); border-radius:8px; font-size:13px; min-width:0; overflow-wrap:anywhere; }
   #working button { float:right; padding:1px 8px; font-size:11px; }
   .msg.note { padding:6px 14px; font-size:13px; }
-  #working .who { font-weight:600; } #working .who.claude { color:var(--claude); } #working .who.codex { color:var(--codex); }
+  #working .who { font-weight:600; } #working .who { color:var(--who); }
   #working .clock { color:var(--muted); margin-left:6px; font-variant-numeric:tabular-nums; }
   #working ol { margin:6px 0 0; padding-left:20px; color:var(--muted); }
   #working li:last-child { color:var(--text); }
@@ -92,6 +92,16 @@
   @keyframes pulse { 50% { opacity:.25; } }
   #settings label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
   #settings .pair { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
+  #sess { display:flex; gap:6px 16px; flex-wrap:wrap; align-items:center; }
+  .sess code { max-width:90px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .sess b { color:var(--who); font-weight:600; }
+  #aiList .item { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:13px; }
+  #aiList .item span { flex:1; min-width:0; overflow-wrap:anywhere; } #aiList .item b { color:var(--who); }
+  #aiList .item button { padding:2px 8px; font-size:12px; }
+  #aiForm label { display:block; font-size:12px; color:var(--muted); } #aiForm .cli { margin-bottom:8px; }
+  dialog { width:min(440px,92vw); border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); padding:18px; }
+  dialog::backdrop { background:rgba(0,0,0,.5); } dialog h3 { margin:0 0 10px; }
+  #teamList label { display:flex; gap:8px; align-items:center; padding:7px 0; } #teamList input { width:auto; }
+  #teamList small { color:var(--muted); } #teamList b { color:var(--who); }
   .meta .chip.ask { background:#e0a800; color:#1d1d1b; border-color:#e0a800; font-weight:600; }
   footer { border-top:1px solid var(--line); padding:12px 20px; background:var(--panel); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
@@ -138,6 +148,9 @@
   <div class="cli" id="clis"></div>
   <h2>Projects</h2>
   <div id="projects"></div>
+  <h2>AIs</h2>
+  <div id="aiList"></div>
+  <button id="aiAdd" class="pc-only">Add an AI</button>
   <h2>Speed</h2>
   <form id="settings">
     <label>Claude <div class="pair"><input id="claude_model" placeholder="model (default)"><select id="claude_effort"></select></div></label>
@@ -163,12 +176,8 @@
   <div id="bar"><button id="menu" aria-label="Projects and settings">☰</button><b id="barTitle">Agent Bridge</b><button id="options" aria-label="More options">⋯</button></div>
   <header id="head" hidden>
     <div><div class="title" id="hTitle"></div><div class="path" id="hPath"></div></div>
-    <div class="sess">Claude: <code id="sClaude">new</code>
-      <button data-reset="claude" title="Start a fresh Claude session">Reset</button>
-      <button data-set="claude" title="Continue an existing Claude session by ID">Use ID</button></div>
-    <div class="sess">Codex: <code id="sCodex">new</code>
-      <button data-reset="codex" title="Start a fresh Codex session">Reset</button>
-      <button data-set="codex" title="Continue an existing Codex session by ID">Use ID</button></div>
+    <div id="sess"></div>
+    <button id="teamBtn" title="Choose which AIs work on this project">Team</button>
   </header>
   <div id="threadWrap">
     <div id="thread"><div class="empty">Pick a project from the list, or add one.</div></div>
@@ -179,18 +188,50 @@
     <div class="row">
       <label class="opt" title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
         <select id="mode"><option value="build">Build together</option><option value="discuss">Discuss only</option></select></label>
-      <label>Send to <select id="to"><option value="claude">Claude</option><option value="codex">Codex</option><option value="both">Both at once</option></select></label>
+      <label>Send to <select id="to"></select></label>
       <label class="opt"><input type="checkbox" id="relay" checked> Auto-relay between them</label>
       <label class="opt">Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
       <button class="primary" id="send">Send</button>
-      <button id="stop" title="Stop both">Stop</button>
+      <button id="stop" title="Stop all">Stop</button>
       <span id="status"></span>
     </div>
   </footer>
 </main>
+<dialog id="teamBox"><form method="dialog">
+  <h3>Team for this project</h3>
+  <div class="cli">They take turns in this order. Every AI you add gets the project's messages, and can read its files.</div>
+  <div id="teamList"></div>
+  <div class="row"><button class="primary" id="teamSave" value="save">Save</button><button value="cancel">Cancel</button></div>
+</form></dialog>
+<dialog id="aiBox"><form id="aiForm">
+  <h3 id="aiTitle">Add an AI</h3>
+  <label>Service <select id="aiService"></select></label>
+  <label class="for-llm">Address <input id="aiUrl" placeholder="https://..." spellcheck="false"></label>
+  <label class="for-llm" id="aiKeyRow">API key <input id="aiKey" type="password" autocomplete="off" spellcheck="false"></label>
+  <label>Model <input id="aiModel" list="aiModels" autocomplete="off" spellcheck="false"><datalist id="aiModels"></datalist></label>
+  <div class="cli for-llm"><button type="button" id="aiFind">Show models</button> <span id="aiFound"></span></div>
+  <label class="for-cli">Effort <select id="aiEffort"></select></label>
+  <label>Name in the chat <input id="aiName" maxlength="24" required></label>
+  <label class="for-llm">It may <select id="aiAccess">
+    <option value="read">Read the project's files</option><option value="edit">Read and change files</option>
+    <option value="full">Change files and run commands</option></select></label>
+  <label class="for-llm">Memory, in tokens <input id="aiContext" type="number" min="2000" max="2000000" placeholder="automatic"></label>
+  <div class="cli" id="aiNote"></div>
+  <div class="cli"><b class="no" id="aiErr"></b></div>
+  <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="aiCancel">Cancel</button></div>
+</form></dialog>
 <script>
 const $ = id => document.getElementById(id);
-const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge", both:"Both"};
+const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge", both:"Everyone", all:"Everyone"};
+const COLORS = ["#2e9e6b", "#a05fd0", "#c74f86", "#1f98a8", "#9a8420", "#7a78d8", "#cf5b4a", "#5f8f2f"];
+let ais = [], services = {}, efforts = {}, team = ["claude", "codex"];
+const isAI = id => !["user", "bridge", "all", "both"].includes(id);
+function color(id) {
+  if (id === "claude" || id === "codex") return `var(--${id})`;
+  const i = ais.filter(a => !a.builtin).findIndex(a => a.id === id);
+  return COLORS[Math.max(0, i) % COLORS.length];
+}
+const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
 let current = null, shown = 0, asked = null, justOpened = false;
 const HOPS = {build: 20, discuss: 6};
 
@@ -222,6 +263,9 @@ function fillSettings(j) {
 async function loadProjects() {
   const j = await api("/api/projects");
   fillSettings(j);
+  ais = j.ais; services = j.services; efforts = j.efforts;
+  for (const a of ais) NAMES[a.id] = a.name;
+  drawAIs();
   $("barTitle").textContent = (j.projects.find(p => p.id === current) || {name: "Agent Bridge"}).name;
   $("ver").textContent = j.version ? "v" + j.version : "";
   $("clis").innerHTML = Object.entries(j.clis).map(([k,ok]) =>
@@ -275,7 +319,8 @@ function md(src) {
       const buf = []; i++;
       while (i < L.length && !RE.fence.test(L[i])) buf.push(L[i++]);
       i++;
-      const drawn = /mermaid/i.test(l) && diagram(unesc(buf.join("\n")));
+      const first = (l.match(/mermaid\s+((?:flowchart|graph)\b.*)/i) || [])[1]; // some put it on the same line
+      const drawn = /mermaid/i.test(l) && diagram(unesc((first ? [first, ...buf] : buf).join("\n")));
       out.push(drawn || `<pre><code>${buf.join("\n")}</code></pre>`); continue;
     }
     if ((m = l.match(RE.heading))) { const n = m[1].length; out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
@@ -502,12 +547,17 @@ function drawFlow(g, across) {
   return {w, html: `<div class="diagram"><svg role="img" aria-label="${esc(say)}" width="${w}" height="${h}" viewBox="${f(box[0] - 8)} ${f(box[1] - 8)} ${w} ${h}">${lines}${tags}${shapes}</svg></div>`};
 }
 
-// An agent's technical details for the other agent are folded away from the user's part.
+// Technical details for a teammate are folded away from the user's part.
 function replyHtml(text) {
-  const m = text.match(/^#{1,6}\s*(?:For|To) (Claude|Codex)\b[^\n]*\n([\s\S]*?)(?=^#{1,6}\s|^---$|(?![\s\S]))/im);
-  if (!m || !m[2].trim()) return md(text);
-  return md(text.slice(0, m.index)) + `<details><summary>Technical details for ${m[1]}</summary>${md(m[2])}</details>` +
-    md(text.slice(m.index + m[0].length));
+  const names = ais.map(a => a.name.replace(/[.+-]/g, "\\$&")).sort((a, b) => b.length - a.length).join("|") || "Claude|Codex";
+  const re = new RegExp(`^#{1,6}\\s*(?:For|To) (${names})(?![\\w.+-])[^\\n]*\\n([\\s\\S]*?)(?=^#{1,6}\\s|^---$|(?![\\s\\S]))`, "gim");
+  let out = "", at = 0;
+  for (const m of text.matchAll(re)) {
+    if (!m[2].trim()) continue;
+    out += md(text.slice(at, m.index)) + `<details><summary>Technical details for ${esc(m[1])}</summary>${md(m[2])}</details>`;
+    at = m.index + m[0].length;
+  }
+  return out + md(text.slice(at));
 }
 
 const LONG = 2500; // characters before a reply is folded
@@ -524,17 +574,19 @@ async function copy(text) {
 
 function renderMessage(m) {
   const d = document.createElement("div");
-  d.className = `msg ${m.from} ${m.kind}`;
+  const agent = isAI(m.from);
+  d.className = `msg ${agent ? "ai" : m.from} ${m.kind}`;
+  if (agent) d.style.setProperty("--who", color(m.from));
   if (m.from === "bridge") { d.innerHTML = `<div class="body">${esc(m.text)}</div>`; return d; }
   let text = m.text;
   const done = /\[DONE\]\s*$/.test(text);
   if (done) text = text.replace(/\s*\[DONE\]\s*$/, "");
   const ask = m.kind === "question";
-  if (ask) text = text.replace(/\[ASK USER\]/, "\n\n---\n**Question for you:**");
-  const agent = m.from !== "user";
-  d.innerHTML = `<div class="meta"><b class="${m.from}">${NAMES[m.from]}</b> &rarr; ${NAMES[m.to]} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
+  if (m.from !== "user") text = text.replace(/\[ASK USER\]/, ask ? "\n\n---\n**Question for you:**" : "\n\n**Question:**");
+  d.innerHTML = `<div class="meta"><b class="${agent ? "ai" : m.from}">${esc(NAMES[m.from] || m.from)}</b> &rarr; ${esc(NAMES[m.to] || m.to)} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
     (m.kind === "note" ? ` <span class="chip">note</span>` : "") +
     (m.live ? ` <span class="chip" title="Sent into the task that was already running">while working</span>` : "") +
+    (m.changed ? ` <span class="chip" title="${esc(m.changed.join("\n") || "It changed nothing with its tools, whatever the text says")}">${m.changed.length ? `changed ${m.changed.length === 1 ? esc(m.changed[0].split("/").pop()) : m.changed.length + " files"}` : "no files changed"}</span>` : "") +
     (done ? ` <span class="chip">done</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
     `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>`;
@@ -585,8 +637,8 @@ async function refresh() {
   }
   if (id !== current) return; // the user switched projects while this was loading
   $("hTitle").textContent = p.name; $("hPath").textContent = p.path;
-  $("sClaude").textContent = p.sessions.claude || "new";
-  $("sCodex").textContent = p.sessions.codex || "new";
+  if (p.team.some(a => !NAMES[a])) await loadProjects(); // added on another screen
+  drawTeam(p);
   $("status").textContent = p.status === "idle" ? "" : p.status;
   working = p.working.map(w => ({...w, offset: Date.now() / 1000 - w.now}));
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
@@ -600,8 +652,8 @@ async function refresh() {
     shown++;
   }
   // When an agent is waiting on the user, point the reply box at that agent.
-  const waiting = ["claude", "codex"].find(a => {
-    const last = [...p.messages].reverse().find(m => m.from === a || (m.from === "user" && [a, "both"].includes(m.to)));
+  const waiting = team.find(a => {
+    const last = [...p.messages].reverse().find(m => m.from === a || (m.from === "user" && [a, "both", "all"].includes(m.to)));
     return last && last.kind === "question" && !working.some(w => w.agent === a);
   }) || null;
   if (waiting && waiting !== asked) $("to").value = waiting;
@@ -621,8 +673,8 @@ const touch = matchMedia("(pointer: coarse)").matches; // no Shift key there, so
 
 // Say what will happen to the message being written.
 function hint() {
-  const to = $("to").value, busy = working.filter(w => to === "both" || w.agent === to).map(w => NAMES[w.agent]);
-  $("text").placeholder = (busy.length ? `Add to what ${busy.join(" and ")} ${busy.length > 1 ? "are" : "is"} doing now...`
+  const to = $("to").value, busy = working.filter(w => to === "all" || w.agent === to).map(w => NAMES[w.agent]);
+  $("text").placeholder = (busy.length ? `Add to what ${list(busy)} ${busy.length > 1 ? "are" : "is"} doing now...`
     : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message, or paste a proposal...") +
     (touch ? "" : " (Enter to send, Shift+Enter for a new line)");
 }
@@ -639,8 +691,9 @@ function drawWorking() {
     let el = box.querySelector(`[data-agent="${w.agent}"]`);
     if (!el) {
       el = document.createElement("div"); el.className = "lane"; el.dataset.agent = w.agent;
-      el.innerHTML = `<button title="Stop only ${NAMES[w.agent]}">Stop</button><span class="who ${w.agent}"><span class="dot"></span>` +
-        `${NAMES[w.agent]} is working</span><span class="clock"></span><ol></ol>`;
+      el.style.setProperty("--who", color(w.agent));
+      el.innerHTML = `<button title="Stop only ${esc(NAMES[w.agent])}">Stop</button><span class="who"><span class="dot"></span>` +
+        `${esc(NAMES[w.agent])} is working</span><span class="clock"></span><ol></ol>`;
       el.querySelector("button").onclick = () => api(`/api/projects/${current}/stop`, {agent: w.agent}).then(refresh);
       box.appendChild(el);
     }
@@ -685,14 +738,133 @@ $("text").onkeydown = e => {
   if (!touch && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 };
 $("stop").onclick = () => current && api(`/api/projects/${current}/stop`, {}).then(refresh);
-document.querySelectorAll("[data-reset]").forEach(b => b.onclick = () => {
-  if (confirm(`Start a fresh ${NAMES[b.dataset.reset]} session for this project?`))
-    api(`/api/projects/${current}/reset`, {agent:b.dataset.reset}).then(refresh);
-});
-document.querySelectorAll("[data-set]").forEach(b => b.onclick = () => {
-  const sid = prompt(`Paste the ${NAMES[b.dataset.set]} session ID to continue:`);
-  if (sid) api(`/api/projects/${current}/session`, {agent:b.dataset.set, session_id:sid}).then(refresh);
-});
+
+// The project's team: who takes part, their sessions, and who a message can go to.
+let teamDrawn = "";
+function drawTeam(p) {
+  team = p.team;
+  const now = JSON.stringify([p.id, team.map(a => [a, NAMES[a], p.sessions[a]])]);
+  if (now === teamDrawn) return;
+  teamDrawn = now;
+  $("sess").innerHTML = team.map(a => {
+    const cli = (ais.find(x => x.id === a) || {}).kind !== "llm";
+    return `<div class="sess" style="--who:${color(a)}"><b>${esc(NAMES[a])}</b> <code title="Session">${esc(p.sessions[a] || "new")}</code>` +
+      `<button data-reset="${a}" title="Start a fresh session">Reset</button>` +
+      (cli ? `<button data-set="${a}" title="Continue an existing session by ID">Use ID</button>` : "") + "</div>";
+  }).join("");
+  $("sess").querySelectorAll("[data-reset]").forEach(b => b.onclick = () => {
+    if (confirm(`Start a fresh ${NAMES[b.dataset.reset]} session for this project?`))
+      api(`/api/projects/${current}/reset`, {agent:b.dataset.reset}).then(refresh);
+  });
+  $("sess").querySelectorAll("[data-set]").forEach(b => b.onclick = () => {
+    const sid = prompt(`Paste the ${NAMES[b.dataset.set]} session ID to continue:`);
+    if (sid) api(`/api/projects/${current}/session`, {agent:b.dataset.set, session_id:sid}).then(refresh);
+  });
+  const to = $("to").value;
+  $("to").innerHTML = team.map(a => `<option value="${a}">${esc(NAMES[a])}</option>`).join("") +
+    (team.length > 1 ? `<option value="all">${team.length > 2 ? "Everyone" : "Both"} at once</option>` : "");
+  $("to").value = team.includes(to) || (to === "all" && team.length > 1) ? to : team[0];
+}
+const MAY = {read: "reads files", edit: "changes files", full: "changes files, runs commands"};
+function about(a) {
+  if (a.kind !== "llm") return a.builtin ? "command-line tool" : `${NAMES[a.kind]}${a.model ? ", " + a.model : ""}`;
+  const s = services[a.service] || {};
+  return `${s.local ? "local" : "cloud"}: ${s.name}, ${a.model}`;
+}
+$("teamBtn").onclick = async () => {
+  await loadProjects();
+  const usable = ais.filter(a => !a.removed);
+  const order = [...team, ...usable.map(a => a.id).filter(a => !team.includes(a))];
+  $("teamList").innerHTML = order.map(id => usable.find(a => a.id === id)).filter(Boolean).map(a =>
+    `<label style="--who:${color(a.id)}"><input type="checkbox" value="${a.id}" ${team.includes(a.id) ? "checked" : ""}>` +
+    `<span><b>${esc(a.name)}</b> <small>${esc(about(a))}</small></span></label>`).join("");
+  $("teamBox").returnValue = "";
+  $("teamBox").showModal();
+};
+$("teamBox").onclose = () => {
+  if ($("teamBox").returnValue !== "save") return;
+  const picked = [...$("teamList").querySelectorAll("input:checked")].map(i => i.value);
+  api(`/api/projects/${current}/team`, {team: picked}).then(refresh, e => alert(e.message));
+};
+
+// The AIs you can use. They are added and changed on the computer only.
+let editing = null;
+function drawAIs() {
+  $("aiList").innerHTML = ais.filter(a => !a.removed).map(a =>
+    `<div class="item" style="--who:${color(a.id)}"><span><b>${esc(a.name)}</b><br><small class="cli">${esc(about(a))}${a.access ? "<br>" + MAY[a.access] : ""}</small></span>` +
+    (a.builtin || onPhone ? "" : `<button data-edit="${a.id}">Edit</button><button data-drop="${a.id}">Remove</button>`) + "</div>").join("");
+  $("aiList").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editAI(ais.find(a => a.id === b.dataset.edit)));
+  $("aiList").querySelectorAll("[data-drop]").forEach(b => b.onclick = () => {
+    if (confirm(`Remove ${NAMES[b.dataset.drop]} from Agent Bridge? Its messages stay in the chats.`))
+      api("/api/ais", {action: "remove", id: b.dataset.drop}).then(() => { loadProjects(); refresh(); }, e => alert(e.message));
+  });
+}
+function editAI(a) {
+  editing = a;
+  $("aiTitle").textContent = a ? "Change " + a.name : "Add an AI";
+  const opt = ([k, v]) => `<option value="${k}">${esc(v.name)}</option>`, all = Object.entries(services);
+  $("aiService").innerHTML = `<optgroup label="On this computer (free, private)">${all.filter(([, v]) => v.local).map(opt).join("")}</optgroup>` +
+    `<optgroup label="Cloud">${all.filter(([, v]) => !v.local).map(opt).join("")}</optgroup>` +
+    `<optgroup label="Another one of"><option value="claude">Claude Code</option><option value="codex">Codex</option></optgroup>`;
+  $("aiService").value = a ? (a.kind === "llm" ? a.service : a.kind) : "ollama";
+  $("aiService").disabled = !!a;
+  $("aiModel").value = a ? a.model || "" : ""; $("aiName").value = a ? a.name : ""; $("aiKey").value = "";
+  $("aiAccess").value = a && a.access || "edit"; $("aiContext").value = a && a.context || "";
+  serviceChanged();
+  if (a && a.kind === "llm") $("aiUrl").value = a.url;
+  if (a) $("aiEffort").value = a.effort || "";
+  $("aiBox").showModal();
+}
+function serviceChanged() {
+  const k = $("aiService").value, s = services[k];
+  document.querySelectorAll("#aiForm .for-llm").forEach(e => e.hidden = !s);
+  document.querySelectorAll("#aiForm .for-cli").forEach(e => e.hidden = !!s);
+  $("aiErr").textContent = $("aiFound").textContent = $("aiModels").innerHTML = "";
+  $("aiKey").value = ""; // a key typed for one service must not go to another
+  $("aiModel").placeholder = s ? "pick or type a model" : "model (default)";
+  if (s) {
+    $("aiUrl").value = s.url;
+    $("aiKeyRow").hidden = !!s.local;
+    $("aiKey").placeholder = editing && editing.has_key ? "saved (type a new one to replace it)" : "paste your key";
+  } else $("aiEffort").innerHTML = `<option value="">default</option>` + efforts[k].map(e => `<option>${e}</option>`).join("");
+  noteAccess();
+  if (s && s.local) findModels(true);
+}
+function noteAccess() {
+  const k = $("aiService").value, s = services[k];
+  $("aiNote").textContent = (!s ? "Uses the same sign-in, with its own model and its own memory of the chat."
+    : s.local ? "Runs on this computer. The better the model and its tool support, the more it can do."
+    : "The messages and the project files it reads are sent to this service, which may charge you.") +
+    (s && $("aiAccess").value === "full" ? " Careful: its commands are not checked by a reviewer and can reach your whole computer." : "");
+}
+async function findModels(quiet) {
+  $("aiFound").textContent = "Looking...";
+  const k = $("aiService").value;
+  try {
+    const j = await api("/api/ais", {action: "models", id: editing ? editing.id : "", kind: "llm", service: k, url: $("aiUrl").value, key: $("aiKey").value});
+    if (k !== $("aiService").value) return;
+    $("aiModels").innerHTML = j.models.map(m => `<option value="${esc(m)}">`).join("");
+    $("aiFound").textContent = j.models.length ? `${j.models.length} found. Click in the model box to pick one.` : "No models there yet.";
+  } catch (e) { if (k === $("aiService").value) $("aiFound").textContent = e.message; }
+}
+$("aiAdd").onclick = () => editAI(null);
+$("aiCancel").onclick = () => $("aiBox").close();
+$("aiService").onchange = serviceChanged; $("aiAccess").onchange = noteAccess; $("aiFind").onclick = () => findModels();
+$("aiModel").onchange = () => { // suggest a name
+  if (!$("aiName").value) $("aiName").value = $("aiModel").value.split("/").pop().split(":")[0].replace(/[^\w .+-]/g, "").slice(0, 24);
+};
+$("aiForm").onsubmit = async e => {
+  e.preventDefault(); $("aiErr").textContent = "";
+  const k = $("aiService").value, isLlm = !!services[k];
+  try {
+    const j = await api("/api/ais", {action: "save", id: editing ? editing.id : "", kind: isLlm ? "llm" : k, service: k,
+      url: $("aiUrl").value, key: $("aiKey").value, model: $("aiModel").value, name: $("aiName").value,
+      effort: isLlm ? "" : $("aiEffort").value, access: $("aiAccess").value, context: $("aiContext").value});
+    $("aiKey").value = ""; $("aiBox").close();
+    if (!editing && current) await api(`/api/projects/${current}/team`, {team: [...team, j.id]}); // it joins the open project
+    await loadProjects(); refresh();
+  } catch (err) { $("aiErr").textContent = err.message; $("aiErr").scrollIntoView({block: "nearest"}); }
+};
 
 // Phone layout: the menu and the extra options. closeMenu() says whether it closed something (Android's Back button).
 function closeMenu() { const was = document.body.classList.contains("menu-open"); document.body.classList.remove("menu-open"); return was; }
@@ -709,7 +881,7 @@ function drawPhones(p) {
     (p.qr ? `<div class="cli">In the Agent Bridge app on your phone, tap <b>Scan the code</b>:</div><img src="${esc(p.qr)}" alt="QR code to connect a phone">
       <div class="cli">Or type it in. Address: ${p.addresses.slice(0, 3).map(a => `<b>${esc(a)}</b>`).join(" or ")}</div><div class="code">${esc(p.code)}</div>
       <div class="cli">Works once, for ${Math.ceil(p.seconds / 60)} more min. Use the same Wi-Fi on both. If Windows asks, allow access on private networks.</div>`
-      : `<div class="cli">Use Agent Bridge from your Android phone. A connected phone can do everything in the chat, including having the AIs run commands here.</div>`) +
+      : `<div class="cli">Use Agent Bridge from your Android phone. A connected phone can use everything in the chat, including having the AIs run commands here.</div>`) +
     p.phones.map(f => `<div class="item"><span>${esc(f.name)}<br><small class="cli">since ${new Date(f.added * 1000).toLocaleDateString()}</small></span><button data-remove="${esc(f.id)}">Remove</button></div>`).join("") +
     `<button data-act="connect">${p.qr ? "New code" : "Connect a phone"}</button> ` + (p.on ? `<button data-act="off">Turn off</button>` : "");
   box.querySelectorAll("[data-act]").forEach(b => b.onclick = () => phoneDo({action: b.dataset.act}));
