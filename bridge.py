@@ -12,6 +12,7 @@ Usage:  python bridge.py            then open http://127.0.0.1:8765
 import json
 import os
 import queue
+import re
 import shutil
 import signal
 import subprocess
@@ -111,6 +112,8 @@ MODE_RULES = {
     "build": (
         "[Mode: Build] The goal is finished, working code in the project, built together with {other}. "
         "Split the work with {other} so you never edit the same files, then write the code yourself. "
+        "You and {other} can work at the same time: hand over an independent part early with a note (see below) "
+        "instead of keeping {other} waiting for your reply. "
         "Run the project's tests or build after your change and say what you ran and the result. "
         "Review {other}'s latest change (for example with git diff) and fix or report real problems. "
         "Don't hand a plan to the user and stop: keep building. Make small choices yourself and mention them. "
@@ -126,6 +129,17 @@ MODE_RULES = {
 }
 SHORT_RULE = ("Keep this chat reply short, about 250 words at most: what you did, results, and what you need. "
               "Put any long document in a Markdown file in the project and give its path.")
+# Also sent with every message, so sessions started before this feature know it too.
+LIVE_RULE = ("You may get new messages while you work, from the user or {other}. Take them into account right away "
+             "along with your current task, without starting over.")
+NOTE_RULE = ("To send {other} a note without stopping, write a line that starts with {mark} before your next tool "
+             "call; {other} gets it at once, even in the middle of its own work.")
+TOGETHER = ("The user sent this to you and {other} at the same time, and {other} is starting on it now too. "
+            "Work in parallel. Unless the user said who does what, first look briefly at the project, then send a "
+            "{mark} note saying which parts and files you take. If your notes clash, Claude's split counts.")
+LIVE_NOTE = ("(This arrived while you are working. If it changes the current task, adjust now. If it is something "
+             "extra, do it as well. If it is a question, answer it in your reply. Don't drop the current task "
+             "unless it says so.)")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
                 "If you agree, reply with a short summary for the user and end with {done}. "
                 "If not, fix it or say exactly what is missing.")
@@ -140,6 +154,16 @@ def split_ask(reply):
     if not question or len(question) > 1500:
         return None, reply
     return question, reply
+
+def note_mark(agent):
+    return f"[TO {agent.upper()}]"
+
+
+def split_notes(text, other):
+    """The notes for the other agent in a piece of text: everything after a line that starts with [TO X]."""
+    parts = re.split(r"(?m)^\s*\**" + re.escape(note_mark(other)) + r"\**:?", text)
+    return [x.strip() for x in parts[1:] if x.strip()]
+
 
 STORE_LOCK = threading.Lock()
 
@@ -170,14 +194,26 @@ def read_project(pid):
     f = project_file(pid)
     if not f.exists():
         return None
-    return json.loads(f.read_text(encoding="utf-8"))
+    for attempt in range(20):
+        try:
+            return json.loads(f.read_text(encoding="utf-8"))
+        except PermissionError:  # Windows: the file is being replaced at this moment
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def write_project(p):
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     tmp = project_file(p["id"]).with_suffix(".tmp")
     tmp.write_text(json.dumps(p, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, project_file(p["id"]))
+    for attempt in range(20):
+        try:
+            return os.replace(tmp, project_file(p["id"]))
+        except PermissionError:  # Windows: the page is reading the file at this moment
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
 
 
 def list_projects():
@@ -202,8 +238,10 @@ def update_project(pid, fn):
         return p
 
 
-def add_message(pid, sender, to, text, kind="message"):
+def add_message(pid, sender, to, text, kind="message", live=False):
     msg = {"n": 0, "time": time.time(), "from": sender, "to": to, "text": text, "kind": kind}
+    if live:
+        msg["live"] = True  # reached an agent in the middle of its work
 
     def fn(p):
         msg["n"] = len(p["messages"]) + 1
@@ -242,10 +280,11 @@ def kill_tree(proc):
         proc.kill()
 
 
-def run_cli(cmd, prompt, cwd, proc_holder, on_event=None):
+def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False):
     """Run a CLI, feeding the prompt on stdin. Each JSON line of output is passed to
     on_event as it arrives, so the user sees what the agent is doing.
-    There is no limit on the total time: a run is stopped only after timeout_minutes without any output."""
+    There is no limit on the total time: a run is stopped only after timeout_minutes without any output.
+    With keep_open, stdin stays open: proc_holder["write"](text) sends more input until proc_holder["close"]()."""
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -260,12 +299,32 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None):
     limit = CONFIG["timeout_minutes"] * 60
     last_output = time.monotonic()
 
+    stdin_lock = threading.Lock()
+
+    def write(text):
+        with stdin_lock:
+            try:
+                proc.stdin.write(text)
+                proc.stdin.flush()
+                return True
+            except (OSError, ValueError):  # it has exited, or stdin is closed
+                return False
+
+    def close():
+        with stdin_lock:
+            try:
+                proc.stdin.close()
+            except OSError:
+                pass
+
     def feed():
-        try:
-            proc.stdin.write(prompt)
-            proc.stdin.close()
-        except OSError:
-            pass
+        write(prompt)
+        if not keep_open:
+            close()
+
+    proc_holder["write"], proc_holder["close"] = write, close
+    if proc_holder.get("stopped"):  # Stop was pressed while the CLI was starting
+        kill_tree(proc)
 
     def watch():
         while True:
@@ -365,11 +424,17 @@ def codex_activity(ev):
     return None
 
 
+def send_notes(proc_holder, text):
+    if text and proc_holder.get("notes"):
+        proc_holder["notes"](text)
+
+
 def ask_claude(project, prompt, proc_holder, progress=None):
     args = CONFIG["claude_args"]
     if auto_commands():
         args = without_flag(args, "--permission-mode") + ["--permission-mode", "auto"]
-    cmd = [find_cli("claude"), "-p", "--output-format", "stream-json", "--verbose", *args]
+    cmd = [find_cli("claude"), "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+           "--replay-user-messages", "--verbose", *args]
     if CONFIG.get("claude_model"):
         cmd += ["--model", CONFIG["claude_model"]]
     if CONFIG.get("claude_effort"):
@@ -378,12 +443,71 @@ def ask_claude(project, prompt, proc_holder, progress=None):
     if sid:
         cmd += ["--resume", sid]
 
+    unread = set()  # ids of the messages Claude hasn't started on
+
+    def user_line(text):
+        mid = str(uuid.uuid4())
+        unread.add(mid)
+        return json.dumps({"type": "user", "uuid": mid, "message": {
+            "role": "user", "content": [{"type": "text", "text": text}]}}) + "\n"
+
+    lock = threading.Lock()
+    state = {"closed": False, "started": False, "text": "", "results": 0}
+
+    def steer(text, job):
+        """Give Claude another message while it works. False if it has just finished."""
+        with lock:
+            return bool(not state["closed"] and proc_holder.get("write") and proc_holder["write"](user_line(text)))
+
+    def finish():
+        with lock:
+            state["closed"] = True
+            proc_holder["close"]()
+
     def on_event(ev):
+        kind = ev.get("type")
+        read = None
+        if kind == "command_lifecycle" and ev.get("state") != "queued":
+            read = ev.get("command_uuid")
+        elif kind == "user" and ev.get("isReplay"):
+            read = ev.get("uuid")
+        if read:
+            with lock:
+                new = read in unread
+                unread.discard(read)
+            if new and state["started"] and progress:
+                progress("read the new message")
+            state["started"] = True
+        if kind == "assistant":
+            for block in (ev.get("message") or {}).get("content") or []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "text":
+                    state["text"] += block.get("text") or ""
+                elif block.get("type") == "tool_use":  # that text wasn't the final reply: pass on its notes
+                    send_notes(proc_holder, state["text"])
+                    state["text"] = ""
+        elif kind == "result":
+            state["text"] = ""
+            state["results"] += 1
+            with lock:
+                more = bool(unread) or ev.get("queued_turn_count")
+            if more:
+                # A message came in too late for this turn; Claude answers it in the next one.
+                if proc_holder.get("interim"):
+                    proc_holder["interim"]((ev.get("result") or "").strip())
+                n = state["results"]
+                wait = threading.Timer(30, lambda: finish() if state["results"] == n and unread else None)
+                wait.daemon = True
+                wait.start()
+            else:
+                finish()
         what = claude_activity(ev)
         if what and progress:
             progress(what)
 
-    code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event)
+    proc_holder["steer"] = steer
+    code, out, err = run_cli(cmd, user_line(prompt), project["path"], proc_holder, on_event, keep_open=True)
     data = None
     for line in reversed(out.strip().splitlines()):
         try:
@@ -403,7 +527,172 @@ def ask_claude(project, prompt, proc_holder, progress=None):
     return text.strip()
 
 
+class CodexNotStarted(Exception):
+    """The app server didn't get as far as starting the turn, so it is safe to use `codex exec` instead."""
+
+
 def ask_codex(project, prompt, proc_holder, progress=None):
+    """`codex app-server` can take messages while Codex works; `codex exec` can't, so it is only the fallback."""
+    extra = without_flag(CONFIG["codex_new_args"], "--sandbox", "-s") + list(CONFIG["codex_resume_args"])
+    if not extra:  # extra arguments are written for `codex exec`
+        try:
+            return ask_codex_live(project, prompt, proc_holder, progress)
+        except CodexNotStarted as e:
+            if proc_holder.get("stopped"):
+                raise RuntimeError("Stopped.")
+            print(f"codex app-server didn't start ({e}); using codex exec.")
+    return ask_codex_exec(project, prompt, proc_holder, progress)
+
+
+def sandbox_arg(args):
+    for i, a in enumerate(args):
+        if a in ("--sandbox", "-s") and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith("--sandbox="):
+            return a.split("=", 1)[1]
+    return "workspace-write"
+
+
+def codex_event(method, params):
+    """An app-server notification in the form `codex exec --json` uses, for codex_activity()."""
+    item = dict(params.get("item") or {})
+    item["type"] = re.sub(r"[A-Z]", lambda m: "_" + m.group().lower(), item.get("type") or "")
+    return {"type": method.replace("/", "."), "item": item}
+
+
+def ask_codex_live(project, prompt, proc_holder, progress=None):
+    lock = threading.Lock()
+    st = {"thread": None, "turn": None, "done": False, "id": 10, "waiting": [], "asked": {},
+          "text": "", "final": "", "error": None, "started": False}
+
+    def send(obj):
+        return proc_holder["write"](json.dumps(obj) + "\n")
+
+    def user_input(text):
+        return [{"type": "text", "text": text}]
+
+    def send_steer(text, job):  # call with the lock held
+        st["id"] += 1
+        st["asked"][st["id"]] = job
+        return send({"id": st["id"], "method": "turn/steer", "params": {
+            "threadId": st["thread"], "expectedTurnId": st["turn"], "input": user_input(text)}})
+
+    def steer(text, job):
+        """Give Codex another message while it works. False if it has just finished."""
+        with lock:
+            if st["done"] or not proc_holder.get("write"):
+                return False
+            if not st["turn"]:
+                st["waiting"].append((text, job))
+                return True
+            return send_steer(text, job)
+
+    def late(job):
+        if job and proc_holder.get("late"):
+            proc_holder["late"](job)
+
+    def finish():
+        with lock:
+            st["done"] = True
+            missed = list(st["asked"].values()) + [j for _, j in st["waiting"]]
+            st["asked"], st["waiting"] = {}, []
+        for job in missed:
+            late(job)
+        proc_holder["close"]()
+        t = threading.Timer(10, lambda: kill_tree(proc_holder["proc"]) if proc_holder.get("proc") else None)
+        t.daemon = True
+        t.start()
+
+    auto = auto_commands()
+    options = {"cwd": project["path"], "sandbox": sandbox_arg(CONFIG["codex_new_args"])}
+    if auto:  # the same as `codex exec --approve-for-me`
+        options.update(approvalPolicy="on-request", approvalsReviewer="auto_review", sandbox="workspace-write")
+    if CONFIG.get("codex_model"):
+        options["model"] = CONFIG["codex_model"]
+
+    def on_response(ev):
+        n, error = ev["id"], ev.get("error")
+        if n in st["asked"]:
+            with lock:
+                job = st["asked"].pop(n, None)
+            if error:  # the turn ended first: handle the message as a new one
+                late(job)
+            elif progress:
+                progress("read the new message")
+        elif error:
+            st["error"] = error.get("message") or json.dumps(error)
+            finish()
+        elif n == 0:
+            send({"method": "initialized"})
+            tid = project["sessions"].get("codex")
+            if tid:
+                send({"id": 1, "method": "thread/resume", "params": {"threadId": tid, "excludeTurns": True, **options}})
+            else:
+                send({"id": 1, "method": "thread/start", "params": options})
+        elif n == 1:
+            st["thread"] = ev["result"]["thread"]["id"]
+            params = {"threadId": st["thread"], "input": user_input(prompt)}
+            if CONFIG.get("codex_effort"):
+                params["effort"] = CONFIG["codex_effort"]
+            st["started"] = True
+            send({"id": 2, "method": "turn/start", "params": params})
+        elif n == 2:
+            project["sessions"]["codex"] = st["thread"]
+            with lock:
+                st["turn"] = ev["result"]["turn"]["id"]
+                waiting, st["waiting"] = st["waiting"], []
+                for text, job in waiting:
+                    send_steer(text, job)
+
+    def on_event(ev):
+        method, params = ev.get("method"), ev.get("params") or {}
+        if not method:
+            if "id" in ev:
+                on_response(ev)
+            return
+        if "id" in ev:  # Codex asks for approval or input; nobody is there to give it
+            if method.endswith("/requestApproval") and "permissions" not in method:
+                send({"id": ev["id"], "result": {"decision": "decline"}})
+            else:
+                send({"id": ev["id"], "error": {"code": -32601, "message": "Not available in Agent Bridge"}})
+            return
+        mine = params.get("threadId") == st["thread"]
+        if method in ("item/started", "item/completed"):
+            old = codex_event(method, params)
+            item = old["item"]
+            if mine and method == "item/completed" and item["type"] == "agent_message":
+                st["text"] = item.get("text") or st["text"]
+                if item.get("phase") == "commentary":
+                    send_notes(proc_holder, item.get("text") or "")
+                else:
+                    st["final"] = item.get("text") or st["final"]
+            what = codex_activity(old)
+            if what and progress:
+                progress(what)
+        elif method == "turn/completed" and mine:
+            turn = params.get("turn") or {}
+            if turn.get("status") == "failed":
+                st["error"] = (turn.get("error") or {}).get("message") or "Codex could not finish."
+            finish()
+
+    proc_holder["steer"] = steer
+    hello = {"id": 0, "method": "initialize", "params": {
+        "clientInfo": {"name": "agent_bridge", "title": "Agent Bridge", "version": VERSION}}}
+    code, out, err = run_cli([find_cli("codex"), "app-server"], json.dumps(hello) + "\n", project["path"],
+                             proc_holder, on_event, keep_open=True)
+    with lock:
+        st["done"] = True
+    if not st["started"]:
+        raise CodexNotStarted(st["error"] or err.strip()[-300:] or f"exit code {code}")
+    text = st["final"] or st["text"]
+    if st["error"] and not st["final"]:
+        raise RuntimeError(f"Codex: {st['error']}")
+    if not text and not proc_holder.get("stopped"):
+        raise RuntimeError(f"Codex exited with code {code}.\n{err.strip()[-2000:]}")
+    return text.strip()
+
+
+def ask_codex_exec(project, prompt, proc_holder, progress=None):
     fd, last_file = tempfile.mkstemp(prefix="bridge-codex-", suffix=".txt")
     os.close(fd)
     try:
@@ -464,102 +753,191 @@ ASK = {"claude": ask_claude, "codex": ask_codex}
 
 # ---------------------------------------------------------------- relay worker
 
-class ProjectWorker:
-    def __init__(self, pid):
-        self.pid = pid
+class Lane:
+    """One agent's work in one project. Each agent has its own lane, so both can work at the same time."""
+
+    def __init__(self, worker, agent):
+        self.worker, self.pid, self.agent = worker, worker.pid, agent
+        self.other = OTHER[agent]
         self.jobs = queue.Queue()
-        self.status = "idle"
-        self.agent = None      # agent working now
+        self.lock = threading.Lock()
+        self.job = None        # what the agent works on now
         self.started = None    # when it started
         self.activity = []     # recent steps: [{"t": time, "text": ...}]
-        self.stop_flag = threading.Event()
-        self.proc_holder = {"proc": None}
         threading.Thread(target=self.loop, daemon=True).start()
 
-    def stop(self):
-        self.stop_flag.set()
-        while not self.jobs.empty():
-            try:
-                self.jobs.get_nowait()
-            except queue.Empty:
-                break
-        proc = self.proc_holder.get("proc")
-        if proc and proc.poll() is None:
-            kill_tree(proc)
+    @property
+    def busy(self):
+        return self.job is not None or not self.jobs.empty()
 
-    def submit(self, target, sender, text, relay, max_hops, mode):
-        self.stop_flag.clear()
-        self.jobs.put({"target": target, "sender": sender, "text": text,
-                       "relay": relay, "hops_left": max_hops, "mode": mode})
+    def deliver(self, job):
+        """Add the job to what the agent is doing now if it can take it ("live"), else queue it."""
+        with self.lock:
+            cur = self.job
+            steer = cur and not cur["holder"].get("stopped") and cur["holder"].get("steer")
+            if steer:
+                text = f"[From {self.sender(job)}, while you are working]\n{job['text']}\n\n{LIVE_NOTE}"
+                if job["mode"] != cur["mode"]:
+                    text = self.rules(job["mode"]) + "\n\n" + text
+                if steer(text, job):
+                    cur.update({k: job[k] for k in ("relay", "mode", "confirming")})
+                    return "live"
+            self.jobs.put(job)
+            return "queued" if cur else "started"
+
+    def stop(self):
+        with self.lock:
+            while not self.jobs.empty():
+                try:
+                    self.jobs.get_nowait()
+                except queue.Empty:
+                    break
+            job = self.job
+            if job:
+                job["holder"]["stopped"] = True
+        proc = job and job["holder"].get("proc")
+        if proc:
+            kill_tree(proc)
 
     def loop(self):
         while True:
             job = self.jobs.get()
-            if self.stop_flag.is_set():
-                continue
+            with self.lock:
+                self.started, self.activity = time.time(), []
+                self.job = job
             try:
                 self.handle(job)
-            except Exception as e:  # never let the worker die
-                if self.stop_flag.is_set():
-                    add_message(self.pid, "bridge", "user", "Stopped.", kind="info")
+            except Exception as e:  # never let the lane die
+                if job["holder"].get("stopped"):
+                    self.say("user", f"{AGENTS[self.agent]} stopped.", "info", sender="bridge")
                 else:
-                    add_message(self.pid, "bridge", "user", f"Error: {e}", kind="error")
+                    self.say("user", f"Error: {e}", "error", sender="bridge")
             finally:
-                if self.jobs.empty():
-                    self.status = "idle"
+                with self.lock:
+                    self.job = None
+
+    def say(self, to, text, kind="message", sender=None, live=False):
+        add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live)
+
+    @staticmethod
+    def sender(job):
+        return "the user" if job["sender"] == "user" else AGENTS[job["sender"]]
+
+    def rules(self, mode):
+        other = AGENTS[self.other]
+        return MODE_RULES[mode].format(other=other, done=DONE_MARK, ask=ASK_MARK)
+
+    def progress(self, text):
+        if self.activity and self.activity[-1]["text"] == text:
+            return
+        self.activity = (self.activity + [{"t": time.time(), "text": text}])[-8:]
 
     def handle(self, job):
-        target = job["target"]
+        agent, other = self.agent, self.other
         p = read_project(self.pid)
         if p is None:
             return
-        first = not p["sessions"].get(target)
-        mode = job.get("mode") if job.get("mode") in MODES else "build"
-        who = "the user" if job["sender"] == "user" else AGENTS[job["sender"]]
-        rules = MODE_RULES[mode].format(other=AGENTS[OTHER[target]], done=DONE_MARK, ask=ASK_MARK)
-        prompt = f"{rules} {SHORT_RULE}\n\n[From {who}]\n{job['text']}"
+        first = not p["sessions"].get(agent)
+        name, mark = AGENTS[other], note_mark(AGENTS[other])
+        parts = [self.rules(job["mode"]), LIVE_RULE.format(other=name)]
+        if job["relay"]:
+            parts.append(NOTE_RULE.format(other=name, mark=mark))
+        if job.get("together"):
+            parts.append(TOGETHER.format(other=name, mark=mark))
+        parts.append(SHORT_RULE)
+        prompt = f"{' '.join(parts)}\n\n[From {self.sender(job)}]\n{job['text']}"
         if first:
-            pre = PREAMBLE.format(me=AGENTS[target], other=AGENTS[OTHER[target]],
-                                  project=p["name"], path=p["path"], done=DONE_MARK)
+            pre = PREAMBLE.format(me=AGENTS[agent], other=name, project=p["name"], path=p["path"], done=DONE_MARK)
             prompt = pre + "\n" + prompt
-        self.status = f"{AGENTS[target]} is working..."
-        self.agent, self.started, self.activity = target, time.time(), []
 
-        def progress(text):
-            if self.activity and self.activity[-1]["text"] == text:
-                return
-            self.activity = (self.activity + [{"t": time.time(), "text": text}])[-8:]
+        def notes(text):
+            """Pass notes in the agent's running commentary to the other agent at once."""
+            for note in split_notes(text, AGENTS[other]):
+                if job["relay"] and not job["holder"].get("stopped") and self.worker.take_hop():
+                    self.pass_on(job, note, kind="note")
 
-        reply = ASK[target](p, prompt, self.proc_holder, progress)
+        def interim(text):
+            if text:
+                self.say("user", text.replace(DONE_MARK, "").strip())
 
-        def save_sessions(q):
-            q["sessions"].update({k: v for k, v in p["sessions"].items() if v})
-
-        update_project(self.pid, save_sessions)
-        if self.stop_flag.is_set():
-            add_message(self.pid, "bridge", "user", "Stopped.", kind="info")
+        job["holder"].update(notes=notes, interim=interim, late=self.jobs.put)
+        try:
+            reply = ASK[agent](p, prompt, job["holder"], self.progress)
+        finally:
+            sid = p["sessions"].get(agent)
+            if sid:  # only this agent's: the other one may have saved its own meanwhile
+                update_project(self.pid, lambda q: q["sessions"].update({agent: sid}))
+        if job["holder"].get("stopped"):
+            self.say("user", f"{AGENTS[agent]} stopped.", "info", sender="bridge")
             return
-        other = OTHER[target]
         question, reply = split_ask(reply)
         done = question is None and reply.rstrip().endswith(DONE_MARK)
-        # In Build mode one agent's [DONE] is checked by the other before the relay stops.
-        confirm = job["relay"] and done and mode == "build" and not job.get("confirming")
-        will_relay = job["relay"] and question is None and (not done or confirm) and job["hops_left"] > 0
-        add_message(self.pid, target, other if will_relay else "user", reply or "(empty reply)",
-                    kind="question" if question else "message")
         if question:
-            add_message(self.pid, "bridge", "user",
-                        f"{AGENTS[target]} is waiting for your answer. Reply below to continue.", kind="info")
+            self.say("user", reply, "question")
+            self.say("user", f"{AGENTS[agent]} is waiting for your answer. Reply below to continue.",
+                     "info", sender="bridge")
             return
-        if will_relay:
+        # In Build mode one agent's [DONE] is checked by the other before the relay stops.
+        confirm = job["relay"] and done and job["mode"] == "build" and not job.get("confirming")
+        wants_relay = job["relay"] and (not done or confirm)
+        if wants_relay and self.worker.take_hop():
             text = reply
             if confirm:
-                text = reply + "\n\n" + CONFIRM_DONE.format(who=AGENTS[target], done=DONE_MARK)
-            self.jobs.put({"target": other, "sender": target, "text": text, "relay": True,
-                           "hops_left": job["hops_left"] - 1, "mode": mode, "confirming": confirm})
-        elif job["relay"] and not done:
-            add_message(self.pid, "bridge", "user",
-                        "Hop limit reached, so the relay paused. Send a message to continue.", kind="info")
+                text = reply + "\n\n" + CONFIRM_DONE.format(who=AGENTS[agent], done=DONE_MARK)
+            self.pass_on(job, text, shown=reply or "(empty reply)", confirming=confirm)
+            return
+        self.say("user", reply or "(empty reply)")
+        if wants_relay and not done:
+            self.say("user", "Hop limit reached, so the relay paused. Send a message to continue.",
+                     "info", sender="bridge")
+
+    def pass_on(self, job, text, shown=None, kind="message", confirming=False):
+        """Send text to the other agent: into its current work if it is busy, else as a new job."""
+        lane = self.worker.lanes[self.other]
+        self.say(self.other, shown or text, kind, live=lane.job is not None)
+        lane.deliver(new_job(self.agent, text, job["relay"], job["mode"], confirming=confirming))
+
+
+def new_job(sender, text, relay, mode, confirming=False, together=False):
+    return {"sender": sender, "text": text, "relay": relay, "mode": mode if mode in MODES else "build",
+            "confirming": confirming, "together": together, "holder": {"proc": None}}
+
+
+class ProjectWorker:
+    def __init__(self, pid):
+        self.pid = pid
+        self.hops = 0  # relays and notes left; shared, so two agents can't multiply them
+        self.lock = threading.Lock()
+        self.lanes = {a: Lane(self, a) for a in AGENTS}
+
+    def take_hop(self):
+        with self.lock:
+            if self.hops <= 0:
+                return False
+            self.hops -= 1
+            return True
+
+    def submit(self, target, sender, text, relay, max_hops, mode):
+        """Send a message to "claude", "codex" or "both". Returns how each agent got it."""
+        with self.lock:
+            self.hops = max_hops
+        targets = list(AGENTS) if target == "both" else [target]
+        return {a: self.lanes[a].deliver(new_job(sender, text, relay, mode, together=target == "both" and relay))
+                for a in targets}
+
+    def stop(self, agent=None):
+        for a, lane in self.lanes.items():
+            if agent in (None, a):
+                lane.stop()
+
+    def working(self):
+        return [{"agent": a, "started": lane.started, "now": time.time(), "activity": lane.activity}
+                for a, lane in self.lanes.items() if lane.job is not None]
+
+    @property
+    def status(self):
+        names = [AGENTS[a] for a, lane in self.lanes.items() if lane.busy]
+        return f"{' and '.join(names)} {'are' if len(names) > 1 else 'is'} working..." if names else "idle"
 
 
 WORKERS = {}
@@ -619,9 +997,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"error": "not found"}, 404)
             w = WORKERS.get(pid)
             p["status"] = w.status if w else "idle"
-            busy = w is not None and w.status != "idle"
-            p["working"] = {"agent": w.agent, "started": w.started, "now": time.time(),
-                            "activity": w.activity} if busy else None
+            p["working"] = w.working() if w else []
             self.send_json(p)
         else:
             self.send_json({"error": "not found"}, 404)
@@ -689,18 +1065,22 @@ class Handler(BaseHTTPRequestHandler):
             if action == "send":
                 target = data.get("to")
                 text = (data.get("text") or "").strip()
-                if target not in AGENTS or not text:
-                    return self.send_json({"error": "Pick Claude or Codex and write a message."}, 400)
+                if (target not in AGENTS and target != "both") or not text:
+                    return self.send_json({"error": "Pick Claude, Codex or both and write a message."}, 400)
                 relay = bool(data.get("relay", True))
                 hops = int(data.get("max_hops") or CONFIG["default_max_hops"])
                 mode = data.get("mode") if data.get("mode") in MODES else "build"
                 update_project(pid, lambda p: p.update({"mode": mode}))
-                add_message(pid, "user", target, text)
-                worker_for(pid).submit(target, "user", text, relay, max(0, min(hops, 50)), mode)
-                return self.send_json({"ok": True})
+                w = worker_for(pid)
+                live = any(w.lanes[a].job for a in ([target] if target in AGENTS else AGENTS))
+                add_message(pid, "user", target, text, live=live)
+                how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode)
+                return self.send_json({"ok": True, "delivery": how})
             if action == "stop":
-                worker_for(pid).stop()
-                add_message(pid, "bridge", "user", "Stop requested.", kind="info")
+                agent = data.get("agent") if data.get("agent") in AGENTS else None
+                worker_for(pid).stop(agent)
+                add_message(pid, "bridge", "user",
+                            f"Stop requested{f' for {AGENTS[agent]}' if agent else ''}.", kind="info")
                 return self.send_json({"ok": True})
             if action == "reset":
                 agent = data.get("agent")

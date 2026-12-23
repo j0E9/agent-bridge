@@ -10,7 +10,7 @@ A small app on your own computer where **Claude** and **Codex** talk to each oth
   - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), the other checks the work before the relay stops.
   - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
-- The relay also stops when the **max hops** limit is reached (20 in Build, 6 in Discuss) or when you press **Stop**.
+- The relay also stops when the **max hops** limit is reached (20 in Build, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps its own Claude session and Codex session, so both remember the conversation between messages.
 
 It works on Windows, macOS and Linux and needs only Python (no extra packages).
@@ -75,6 +75,10 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 2. Pick **Send to: Codex** (or Claude), write or paste your message, and press **Enter** to send (Shift+Enter starts a new line).
 3. Watch them talk. Each message shows who sent it and to whom.
 
+**Both at once:** pick **Send to: Both at once** to start them together. They first agree who takes which part, then work in parallel and send each other short notes along the way.
+
+**Messages while they work:** just send. If the AI is busy, your message goes into its current task and it takes it into account at its next step; it doesn't start over. If the other AI is free, it starts right away. **Stop** in an AI's panel stops only that one.
+
 **Example:** send to Codex: *"Propose your UI change and explain it to Claude."* Codex replies, the app passes the reply to Claude for review, and Claude's answer goes back to Codex.
 
 ### Session buttons
@@ -88,7 +92,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 - **While an AI works** you see a live panel with a timer and what it's doing now ("running npm test", "editing app.py").
 - **Replies stay short.** Both AIs are told to keep chat replies brief and put long plans or reports in a Markdown file in the project.
 - **Every hop uses your Claude and Codex usage.** Lower the hop limit if you want to keep usage down.
-- **Only one AI works at a time per project**, so they never edit at the same moment.
+- **Both AIs can work at the same time in one project.** They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and send to one AI at a time if you want strict turns.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
 - **The app only listens on your own computer** (127.0.0.1). Other devices can't reach it.
 
@@ -102,7 +106,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `timeout_minutes` | `30` | Stop an AI after this long with no activity. There is no limit while it keeps working |
 | `default_max_hops` | `6` | Default relay limit |
 | `claude_args` | `["--permission-mode", "acceptEdits"]` | Extra arguments for `claude` |
-| `codex_new_args` | `["--sandbox", "workspace-write"]` | Extra arguments when starting a Codex session |
+| `codex_new_args` | `["--sandbox", "workspace-write"]` | Extra arguments when starting a Codex session. With anything other than `--sandbox` here, Codex runs through `codex exec` and can't take messages while it works |
 | `codex_resume_args` | `[]` | Extra arguments when continuing a Codex session |
 | `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |

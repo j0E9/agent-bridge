@@ -73,7 +73,10 @@
   .meta .chip { font-size:11px; padding:0 7px; border-radius:10px; border:1px solid var(--line); }
   .meta .copy { margin-left:auto; padding:1px 8px; font-size:11px; }
   .msg.question { box-shadow:0 0 0 2px #e0a800 inset; }
-  #working { max-width:900px; margin:0 auto 14px; padding:10px 14px; border:1px dashed var(--line); border-radius:8px; font-size:13px; }
+  #working { max-width:900px; margin:0 auto 14px; display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; }
+  #working .lane { padding:10px 14px; border:1px dashed var(--line); border-radius:8px; font-size:13px; min-width:0; overflow-wrap:anywhere; }
+  #working button { float:right; padding:1px 8px; font-size:11px; }
+  .msg.note { padding:6px 14px; font-size:13px; }
   #working .who { font-weight:600; } #working .who.claude { color:var(--claude); } #working .who.codex { color:var(--codex); }
   #working .clock { color:var(--muted); margin-left:6px; font-variant-numeric:tabular-nums; }
   #working ol { margin:6px 0 0; padding-left:20px; color:var(--muted); }
@@ -136,18 +139,18 @@
     <div class="row">
       <label title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
         <select id="mode"><option value="build">Build together</option><option value="discuss">Discuss only</option></select></label>
-      <label>Send to <select id="to"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+      <label>Send to <select id="to"><option value="claude">Claude</option><option value="codex">Codex</option><option value="both">Both at once</option></select></label>
       <label><input type="checkbox" id="relay" checked> Auto-relay between them</label>
       <label>Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
       <button class="primary" id="send">Send</button>
-      <button id="stop">Stop</button>
+      <button id="stop" title="Stop both">Stop</button>
       <span id="status"></span>
     </div>
   </footer>
 </main>
 <script>
 const $ = id => document.getElementById(id);
-const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge"};
+const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge", both:"Both"};
 let current = null, shown = 0, asked = null, justOpened = false;
 const HOPS = {build: 20, discuss: 6};
 
@@ -290,6 +293,8 @@ function renderMessage(m) {
   if (ask) text = text.replace(/\[ASK USER\]/, "\n\n---\n**Question for you:**");
   const agent = m.from !== "user";
   d.innerHTML = `<div class="meta"><b class="${m.from}">${NAMES[m.from]}</b> &rarr; ${NAMES[m.to]} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
+    (m.kind === "note" ? ` <span class="chip">note</span>` : "") +
+    (m.live ? ` <span class="chip" title="Sent into the task that was already running">while working</span>` : "") +
     (done ? ` <span class="chip">done</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
     `<div class="body${agent ? " md" : ""}">${agent ? md(text) : esc(text)}</div>`;
@@ -320,7 +325,7 @@ thread.addEventListener("scroll", () => { follow = gap() < 80; if (follow) $("ju
 $("jump").onclick = () => { $("jump").hidden = true; toBottom(); follow = true; };
 
 function open(id) {
-  current = id; shown = 0; justOpened = true; $("thread").innerHTML = "";
+  current = id; shown = 0; justOpened = true; working = []; asked = null; $("thread").innerHTML = "";
   follow = true; $("jump").hidden = true;
   localStorage.setItem("bridge.project", id);
   $("head").hidden = false; $("composer").hidden = false;
@@ -337,7 +342,7 @@ async function refresh() {
   $("sClaude").textContent = p.sessions.claude || "new";
   $("sCodex").textContent = p.sessions.codex || "new";
   $("status").textContent = p.status === "idle" ? "" : p.status;
-  working = p.working ? {...p.working, offset: Date.now() / 1000 - p.working.now} : null;
+  working = p.working.map(w => ({...w, offset: Date.now() / 1000 - w.now}));
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
   const opening = justOpened;
   if (justOpened) { justOpened = false; $("mode").value = p.mode || "build"; $("hops").value = HOPS[$("mode").value]; }
@@ -349,12 +354,13 @@ async function refresh() {
     shown++;
   }
   // When an agent is waiting on the user, point the reply box at that agent.
-  const lastAgent = [...p.messages].reverse().find(m => m.from !== "bridge");
-  const waiting = lastAgent && lastAgent.kind === "question" && p.status === "idle";
-  if (waiting && lastAgent.from !== asked) { $("to").value = lastAgent.from; }
-  asked = waiting ? lastAgent.from : null;
-  $("text").placeholder = waiting ? `Answer ${NAMES[lastAgent.from]}'s question... (Enter to send, Shift+Enter for a new line)`
-                                  : "Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)";
+  const waiting = ["claude", "codex"].find(a => {
+    const last = [...p.messages].reverse().find(m => m.from === a || (m.from === "user" && [a, "both"].includes(m.to)));
+    return last && last.kind === "question" && !working.some(w => w.agent === a);
+  }) || null;
+  if (waiting && waiting !== asked) $("to").value = waiting;
+  asked = waiting;
+  hint();
   drawWorking();
   if (!first) return;
   if (!follow) { $("jump").hidden = false; return; }
@@ -365,17 +371,36 @@ async function refresh() {
   else toBottom();
 }
 
-let working = null;
+// Say what will happen to the message being written.
+function hint() {
+  const to = $("to").value, busy = working.filter(w => to === "both" || w.agent === to).map(w => NAMES[w.agent]);
+  $("text").placeholder = (busy.length ? `Add to what ${busy.join(" and ")} ${busy.length > 1 ? "are" : "is"} doing now...`
+    : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message, or paste a proposal...") +
+    " (Enter to send, Shift+Enter for a new line)";
+}
+$("to").onchange = hint;
+
+let working = [];
 function drawWorking() {
   let box = $("working");
-  if (!working) { if (box) box.remove(); return; }
+  if (!working.length) { if (box) box.remove(); return; }
   if (!box) { box = document.createElement("div"); box.id = "working"; }
   if (thread.lastChild !== box) thread.appendChild(box); // keep it last
-  const secs = Math.max(0, Math.round(Date.now() / 1000 - working.offset - working.started));
-  const clock = secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
-  const steps = working.activity.length ? working.activity : [{text: "starting up"}];
-  box.innerHTML = `<span class="who ${working.agent}"><span class="dot"></span>${NAMES[working.agent]} is working</span>` +
-    `<span class="clock">${clock}</span><ol>${steps.map(s => `<li>${esc(s.text)}</li>`).join("")}</ol>`;
+  for (const el of [...box.children]) if (!working.some(w => w.agent === el.dataset.agent)) el.remove();
+  for (const w of working) {
+    let el = box.querySelector(`[data-agent="${w.agent}"]`);
+    if (!el) {
+      el = document.createElement("div"); el.className = "lane"; el.dataset.agent = w.agent;
+      el.innerHTML = `<button title="Stop only ${NAMES[w.agent]}">Stop</button><span class="who ${w.agent}"><span class="dot"></span>` +
+        `${NAMES[w.agent]} is working</span><span class="clock"></span><ol></ol>`;
+      el.querySelector("button").onclick = () => api(`/api/projects/${current}/stop`, {agent: w.agent}).then(refresh);
+      box.appendChild(el);
+    }
+    const secs = Math.max(0, Math.round(Date.now() / 1000 - w.offset - w.started));
+    el.querySelector(".clock").textContent = secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
+    const steps = w.activity.length ? w.activity : [{text: "starting up"}];
+    el.querySelector("ol").innerHTML = steps.map(s => `<li>${esc(s.text)}</li>`).join("");
+  }
   if (follow) toBottom();
 }
 setInterval(drawWorking, 1000);
