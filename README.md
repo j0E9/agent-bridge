@@ -13,7 +13,7 @@ A small app on your own computer where **Claude** and **Codex** talk to each oth
 - The relay also stops when the **max hops** limit is reached (20 in Build, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps its own Claude session and Codex session, so both remember the conversation between messages.
 
-It works on Windows, macOS and Linux and needs only Python (no extra packages).
+It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). It needs only Python; phone access needs two small packages if you run from source.
 
 ## Download
 
@@ -22,6 +22,7 @@ Get the ready-made app from the [latest release](https://github.com/j0E9/agent-b
 - **Windows:** `agent-bridge-windows.exe`. Double-click it and the app opens in its own window. If Windows SmartScreen warns you, click **More info → Run anyway** (the app isn't code-signed).
 - **Mac:** `agent-bridge-macos`. In Terminal, run `chmod +x agent-bridge-macos`, then right-click it and choose **Open** the first time.
 - **Linux:** `agent-bridge-linux`. Run `chmod +x agent-bridge-linux`, then `./agent-bridge-linux`.
+- **Android phone:** `agent-bridge-android.apk`. It controls Agent Bridge on your computer; see [step 4](#4-use-it-from-your-phone).
 
 The download doesn't need Python. You still need the Claude and Codex command-line tools from step 1 below, without the Python step.
 
@@ -86,6 +87,19 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 - **Reset** starts a fresh session for that AI in this project.
 - **Use ID** continues a session you already have. Paste a Claude session ID (from `claude --resume`) or a Codex session ID (from `codex resume`).
 
+## 4. Use it from your phone
+
+The Android app shows the same chat on your phone: read what the AIs are doing, send messages, answer questions and press Stop. The AIs still run on your computer.
+
+1. On the phone, download `agent-bridge-android.apk` from the [latest release](https://github.com/j0E9/agent-bridge/releases/latest) and open it. Android asks you to allow installing from your browser. It needs Android 8 or newer.
+2. On the computer, click **Connect a phone** under **Phone**. If Windows asks about the firewall, allow **private networks**.
+3. In the phone app, tap **Scan the code**, or type the address and code.
+
+- **Keep Agent Bridge open and the computer awake.** The phone can't wake it.
+- **Same Wi-Fi:** phone and computer must be on the same network. To use it from anywhere, install a private network app such as [Tailscale](https://tailscale.com) on both, then connect the phone again. Don't open the port on your router.
+- **Security:** phone access is off until you turn it on. The connection is encrypted, each code works once and for 10 minutes, and the phone only accepts the computer it was paired with. A connected phone can have the AIs change files and run commands, so treat it like a key: if you lose it, click **Remove** next to it on the computer.
+- **From source:** run `pip install cryptography segno` first.
+
 ## Things to know
 
 - **Both AIs can change files and run commands** (tests, builds) in the project folder. Each command is checked by the tool's own automatic reviewer (Claude `--permission-mode auto`, Codex `--approve-for-me`). To stop them running commands, set **Commands** to *Blocked* under **Speed**. Use Git so you can review or undo changes.
@@ -95,7 +109,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 - **Every hop uses your Claude and Codex usage.** Lower the hop limit if you want to keep usage down.
 - **Both AIs can work at the same time in one project.** They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and send to one AI at a time if you want strict turns.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
-- **The app only listens on your own computer** (127.0.0.1). Other devices can't reach it.
+- **The app only listens on your own computer** (127.0.0.1) unless you turn on phone access. Then only phones you connected can use it.
 
 ## Settings
 
@@ -112,6 +126,8 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
 | `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
+| `phone_access` | `false` | Whether phone access is on. The app changes this for you |
+| `phone_port` | `8766` | Port for phones |
 
 You can change the model, effort and commands settings in the app under **Speed**, without restarting.
 
@@ -119,4 +135,5 @@ You can change the model, effort and commands settings in the app under **Speed*
 
 - **"Claude CLI: not found"** or **"Codex CLI: not found":** the command isn't on your PATH. Close and reopen the terminal after installing, check that `claude --version` and `codex --version` work, then restart the app.
 - **"Not logged in":** run `claude` or `codex login` once in a terminal.
+- **The phone can't reach the computer:** check that Agent Bridge is open and both are on the same Wi-Fi (not a guest network, which often blocks this). On Windows, allow Agent Bridge for private networks in the firewall settings.
 - **Port already in use:** change `port` in the config file.

@@ -44,7 +44,7 @@ jobs:
       - name: Build
         shell: bash
         run: |
-          pip install pyinstaller ${{ matrix.pip }}
+          pip install pyinstaller cryptography segno ${{ matrix.pip }}
           pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test
@@ -55,16 +55,48 @@ jobs:
           # Save the page first: grep -q quits at the first match, and curl then fails writing to the closed pipe.
           curl -fs http://127.0.0.1:8765/ -o page.html
           grep -q "Agent Bridge" page.html
+          # Phone access must work in the packed app: turn it on and expect the code, then the locked door.
+          curl -fs -d '{"action":"connect"}' http://127.0.0.1:8765/api/phone -o phone.json
+          grep -q '"qr"' phone.json || { cat phone.json; exit 1; }
+          test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8766/)" = 401
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
           path: ${{ matrix.asset }}
 
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: Build
+        shell: bash
+        working-directory: android
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            export ANDROID_KEYSTORE="$RUNNER_TEMP/release.jks"
+          else
+            echo "::warning::No release key set. This app installs, but can't update an installed one."
+          fi
+          bash ./gradlew assembleRelease --console=plain
+          mv app/build/outputs/apk/release/app-release.apk ../agent-bridge-android.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: agent-bridge-android.apk
+          path: agent-bridge-android.apk
+
   release:
     # Publishes the built files to the release named after VERSION (or the pushed v* tag),
     # creating the release if needed. Builds that fail are skipped, not fatal.
     if: ${{ !cancelled() }}
-    needs: build
+    needs: [build, android]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -93,5 +125,6 @@ jobs:
             - **Windows:** `agent-bridge-windows.exe`
             - **Mac:** `agent-bridge-macos`
             - **Linux:** `agent-bridge-linux`
+            - **Android phone:** `agent-bridge-android.apk` (controls Agent Bridge on your computer)
 
             You still need the `claude` and `codex` command-line tools. See the README for setup.
