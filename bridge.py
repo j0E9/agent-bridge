@@ -78,6 +78,8 @@ DEFAULT_CONFIG = {
     "phone_access": False,
     "phone_host": "0.0.0.0",
     "phone_port": 8766,
+    # Where "Start something new" makes its folders. Empty: "Agent Bridge" in your home folder.
+    "projects_folder": "",
     # The AIs you added in the app, by id. Their keys are kept apart, see keys.py.
     "ais": {},
 }
@@ -109,7 +111,8 @@ ACCESS = {"read": "can read files", "edit": "can read and change files",
           "full": "can change files and run commands"}
 DONE_MARK = "[DONE]"
 ASK_MARK = "[ASK USER]"
-MODES = ("build", "discuss")
+MODES = ("build", "research", "discuss")
+MAKES = ("build", "research")  # modes in which the agents make files and check each other's work
 
 PREAMBLE = """You are {me}, working on the project "{project}" in the folder {path}.
 You are collaborating with {other} ({others_are}) and the user through Agent Bridge.
@@ -135,6 +138,15 @@ MODE_RULES = {
         "Only if a decision truly needs the user (money, deleting data, deploying, a real product choice), "
         "end your reply with the line {ask} followed by one short question; the relay then waits for the user. "
         "End with the line {done} only when the work is implemented, tested and reviewed."
+    ),
+    "research": (
+        "[Mode: Research] The goal is a well-founded answer or a stronger idea for the user, worked out together with "
+        "{other}. Take different angles, question each other's findings, look for weak points and improve the idea. "
+        "Look up facts on the web if you can, and give the link of each source. Never invent a source, and say what is "
+        "a guess. Collect the result in one Markdown file in the project: the answer or idea first, then the reasons, "
+        "options, risks, next steps and sources. Agree who writes that file. Don't write software unless the user asks. "
+        "Only if a decision truly needs the user, end your reply with the line {ask} followed by one short question. "
+        "End with the line {done} only when the file is complete and its facts are checked."
     ),
     "discuss": (
         "[Mode: Discuss] Discuss and plan with {other}; don't change files unless the user asked you to. "
@@ -167,6 +179,16 @@ TOGETHER = ("The user sent this to you and {other} at the same time, and {other}
 LIVE_NOTE = ("(This arrived while you are working. If it changes the current task, adjust now. If it is something "
              "extra, do it as well. If it is a question, answer it in your reply. Don't drop the current task "
              "unless it says so.)")
+DECIDE = ("The user sent this to the whole team and you are the first to read it, so you start: decide with the team who "
+          "does what. If it is a quick question or suits one AI, simply answer it or hand it over. Otherwise send each "
+          "teammate that can help a {mark} note right now, with the user's goal and a part of its own, and then do your "
+          "part. For an idea or research, ask them for their own view or another angle too.")
+ONLY_YOU = "The user asked only you: do this yourself, without waiting for or handing work to the others."
+LIVE_TEAM = "(The user wrote this to the whole team. If it concerns a teammate's part, send that teammate a note.)"
+CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: read the file, open the important sources and "
+                    "look for mistakes, gaps and weak arguments. If it holds, reply with the final summary for the user: the "
+                    "answer or idea, the main reasons, what is uncertain, and the file's path. End with {done}. "
+                    "If not, fix it or say exactly what is missing.")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
                 "If you agree, reply with the final summary for the user, in the format above: everything the team built, "
                 "how it works with a diagram if it has several parts, and how to use it. End with {done}. "
@@ -191,6 +213,9 @@ Each message also says the mode, Build or Discuss, with its rules. Follow the ru
 SOLO_RULES = {
     "build": ("[Mode: Build] The goal is finished, working code in the project. Make the changes yourself, then check them "
               "if you can. Make small choices yourself and mention them. "),
+    "research": ("[Mode: Research] The goal is a well-founded answer or a stronger idea. Look up facts on the web if you can, "
+                 "give the link of each source, never invent one, and say what is a guess. Collect the result in one Markdown "
+                 "file in the project: the answer or idea first, then reasons, options, risks, next steps and sources. "),
     "discuss": "[Mode: Discuss] Discuss and plan; don't change files unless the user asked you to. ",
 }
 SOLO_ASK = "If a decision truly needs the user, end your reply with the line {ask} followed by one short question. "
@@ -200,7 +225,7 @@ SOLO_LIVE = ("You may get new messages from the user while you work. Take them i
 # Extra rules for teams of three or more, or with a plain model in them.
 TEAM_RULE = ("[Team] You are {me}. Your teammates: {roster}. Give each part to the one who can do it. "
              "Your final reply goes to {next}; to have another teammate go next, start a line of it with "
-             "[TO NAME] and what you want from them.")
+             "[TO NAME] and what you want from them. You can name more than one; they then work at the same time.")
 MISSED = "[Said in the team since your last turn, for your information]\n{text}\n\n"
 
 
@@ -216,8 +241,12 @@ Decide small things yourself. {check}Only for a decision that is really the user
 PLAIN_DIAGRAM = ("If you built or explain something with 3 or more connected parts, add a small diagram in a ```mermaid "
                  "code block (only 'flowchart TD', at most 10 boxes).")
 PLAIN_WORK = {"build": "Make the changes yourself with your tools. A change exists only if a tool made it.",
+              "research": "This is research or an idea to develop, not programming. Give your own view, reasons, weak points and "
+                          "improvements. You can't look things up on the web: say so when a fact needs checking, and never "
+                          "invent a source. Write to the project's Markdown files only if that is your part.",
               "discuss": "This is a discussion: don't change anything, give your view and your reasons."}
 PLAIN_DONE = {"build": "When the whole task is finished and checked, end your reply with the line {done}.",
+              "research": "When the result is complete and checked, end your reply with the line {done}.",
               "discuss": "When you need nothing more from your teammates, end your reply with the line {done}."}
 ANSWER_IT = ("(From Agent Bridge: this question hasn't been shown to the user as one. Answer it or do what is needed yourself. "
              "Only if it is really the user's decision, end your reply with {ask} and the question.)")
@@ -320,6 +349,25 @@ def write_project(p):
             time.sleep(0.05)
 
 
+def projects_folder():
+    return Path(CONFIG.get("projects_folder") or Path.home() / "Agent Bridge").expanduser()
+
+
+def new_folder(name):
+    """Make a new, empty folder for a project and return its path."""
+    base = " ".join(re.sub(r"[^\w .-]", " ", name).split())[:50].strip(" .-") or "New project"
+    if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", base):  # Windows keeps these names for itself
+        base = "Project " + base
+    for n in range(1, 1000):
+        folder = projects_folder() / (base if n == 1 else f"{base} {n}")
+        try:
+            folder.mkdir(parents=True)
+            return str(folder)
+        except FileExistsError:
+            pass
+    raise OSError("too many folders with this name")
+
+
 def list_projects():
     PROJECTS_DIR.mkdir(parents=True, exist_ok=True)
     out = []
@@ -342,10 +390,12 @@ def update_project(pid, fn):
         return p
 
 
-def add_message(pid, sender, to, text, kind="message", live=False, changed=None):
+def add_message(pid, sender, to, text, kind="message", live=False, changed=None, first=None):
     msg = {"n": 0, "time": time.time(), "from": sender, "to": to, "text": text, "kind": kind}
     if live:
         msg["live"] = True  # reached an agent in the middle of its work
+    if first:
+        msg["first"] = first  # who reads a message to the whole team first
     if changed is not None:
         msg["changed"] = list(changed)  # the files a plain model really changed
 
@@ -546,6 +596,8 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
         cmd += ["--model", spec["model"]]
     if spec.get("effort"):
         cmd += ["--effort", spec["effort"]]
+    if proc_holder.get("mode") == "research":
+        cmd += ["--allowedTools", "WebSearch"]
     sid = project["sessions"].get(agent)
     if sid:
         cmd += ["--resume", sid]
@@ -658,6 +710,11 @@ def sandbox_arg(args):
         if a.startswith("--sandbox="):
             return a.split("=", 1)[1]
     return "workspace-write"
+
+
+def codex_web(proc_holder):
+    """In Research mode Codex searches the live web instead of its stored copy."""
+    return ["-c", 'web_search="live"'] if proc_holder.get("mode") == "research" else []
 
 
 def codex_event(method, params):
@@ -786,7 +843,7 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
     proc_holder["steer"] = steer
     hello = {"id": 0, "method": "initialize", "params": {
         "clientInfo": {"name": "agent_bridge", "title": "Agent Bridge", "version": VERSION}}}
-    code, out, err = run_cli([find_cli("codex"), "app-server"], json.dumps(hello) + "\n", project["path"],
+    code, out, err = run_cli([find_cli("codex"), *codex_web(proc_holder), "app-server"], json.dumps(hello) + "\n", project["path"],
                              proc_holder, on_event, keep_open=True)
     with lock:
         st["done"] = True
@@ -805,7 +862,7 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
     fd, last_file = tempfile.mkstemp(prefix="bridge-codex-", suffix=".txt")
     os.close(fd)
     try:
-        cmd = [find_cli("codex"), "exec", "--json", "--skip-git-repo-check",
+        cmd = [find_cli("codex"), *codex_web(proc_holder), "exec", "--json", "--skip-git-repo-check",
                "--output-last-message", last_file]
         if spec.get("model"):
             cmd += ["-m", spec["model"]]
@@ -889,7 +946,7 @@ def ask_llm(project, system, message, proc_holder, progress, agent, mode):
     if not sid or not re.fullmatch(r"[0-9a-f]{12}", sid):
         sid = project["sessions"][agent] = uuid.uuid4().hex[:12]
     # Discuss mode is for talking: a plain model gets no tool that could change something.
-    access = spec.get("access", "read") if mode == "build" else "read"
+    access = spec.get("access", "read") if mode in MAKES else "read"
     run = None
     if access == "full" and auto_commands():
         def run(command):
@@ -933,10 +990,13 @@ class Lane:
             steer = cur and not cur["holder"].get("stopped") and cur["holder"].get("steer")
             if steer:
                 text = f"[From {self.sender(job)}, while you are working]\n{job['text']}\n\n{LIVE_NOTE}"
+                if job["how"] == "decide":
+                    text += "\n" + LIVE_TEAM
                 if job["mode"] != cur["mode"]:
                     text = self.rules(job["mode"]) + "\n\n" + text
                 if steer(text, job):
-                    cur.update({k: job[k] for k in ("relay", "mode", "confirming")})
+                    # A word to one agent doesn't end the teamwork it is in.
+                    cur.update({k: job[k] for k in ("mode", "confirming") + (() if job["how"] == "only" else ("relay",))})
                     return "live"
             self.jobs.put(job)
             return "queued" if cur else "started"
@@ -981,9 +1041,9 @@ class Lane:
     def sender(job):
         return "the user" if job["sender"] == "user" else name_of(job["sender"])
 
-    def others(self, p=None):
-        """The teammates, starting with the one whose turn is next."""
-        team = team_of(p or read_project(self.pid) or {})
+    def others(self, p=None, group=None):
+        """The teammates (only those in group, if given), starting with the one whose turn is next."""
+        team = [a for a in team_of(p or read_project(self.pid) or {}) if not group or a in group]
         i = team.index(self.agent) + 1 if self.agent in team else 0
         return [a for a in team[i:] + team[:i] if a != self.agent]
 
@@ -1004,9 +1064,10 @@ class Lane:
         p = read_project(self.pid)
         if p is None or agent not in AGENTS:
             return
-        others = self.others(p)
+        only = job["how"] == "only"
+        others = self.others(p, None if only else job["group"])
         names = [AGENTS[a] for a in others]
-        relay = job["relay"] and bool(others)
+        relay = job["relay"] and bool(others) and not only
         first = not p["sessions"].get(agent)
         plain = spec_of(agent)["kind"] == "llm"
         local = spec_of(agent).get("service") in LOCAL  # mostly small models: one simple thing at a time
@@ -1020,8 +1081,13 @@ class Lane:
             parts.append(NOTE_RULE.format(other="that teammate" if many else name, mark=mark))
         if others and (many or plain or spec_of(others[0])["kind"] == "llm"):
             parts.append(team_rule)
-        if job.get("together"):
-            parts.append(TOGETHER.format(other=name, mark=mark, lead=AGENTS[team_of(p)[0]]))
+        if only and others:
+            parts.append(ONLY_YOU)
+        elif relay and job["how"] == "together":
+            lead = next(a for a in team_of(p) if a == agent or a in others)
+            parts.append(TOGETHER.format(other=name, mark=mark, lead=AGENTS[lead]))
+        elif relay and job["how"] == "decide":
+            parts.append(DECIDE.format(mark=mark))
         parts.append(REPLY_RULE.format(other="NAME (the teammate)" if many else name))
         system = " ".join(parts)
         if plain:  # it gets its instructions anew each time
@@ -1036,7 +1102,7 @@ class Lane:
                                      others_are="other AI agents" if many else "another AI coding agent",
                                      path=p["path"], done=DONE_MARK) + "\n" + system
         seen = len(p["messages"])
-        missed = self.missed(p, job) if many else ""
+        missed = self.missed(p, job) if others else ""
         message = f"{missed}[From {self.sender(job)}]\n{job['text']}"
 
         def notes(text):
@@ -1049,7 +1115,7 @@ class Lane:
             if text:
                 self.say("user", text.replace(DONE_MARK, "").strip())
 
-        job["holder"].update(notes=notes, interim=interim, late=self.jobs.put)
+        job["holder"].update(mode=job["mode"], notes=notes, interim=interim, late=self.jobs.put)
         try:
             reply = run_agent(agent, p, system, message, job["holder"], self.progress, job["mode"])
             update_project(self.pid, lambda q: q.setdefault("seen", {}).update({agent: seen}))
@@ -1060,7 +1126,7 @@ class Lane:
         if job["holder"].get("stopped"):
             self.say("user", f"{name_of(agent)} stopped.", "info", sender="bridge")
             return
-        changed = job["holder"].get("changed") if plain and abilities(agent) != ACCESS["read"] and job["mode"] == "build" else None
+        changed = job["holder"].get("changed") if plain and abilities(agent) != ACCESS["read"] and job["mode"] in MAKES else None
         facts = None if changed is None else FACTS.format(
             who=AGENTS.get(agent, "It"), what="changed " + ", ".join(changed[:20]) if changed else "changed no files with its tools")
         question, reply = split_ask(reply)
@@ -1075,21 +1141,21 @@ class Lane:
             self.say("user", f"{name_of(agent)} is waiting for your answer. Reply below to continue.",
                      "info", sender="bridge")
             return
-        # In Build mode one agent's [DONE] is checked by another before the relay stops.
-        confirm = relay and done and job["mode"] == "build" and not job.get("confirming")
+        # In Build and Research mode one agent's [DONE] is checked by another before the relay stops.
+        confirm = relay and done and job["mode"] in MAKES and not job.get("confirming")
         wants_relay = relay and (not done or confirm)
         if wants_relay and self.worker.take_hop():
-            text, to = reply, others[0]
-            called = [n for n, _ in split_notes(reply, names)]
-            if called:
-                to = others[names.index(called[-1])]
+            text = reply
+            to = [others[names.index(n)] for n in dict.fromkeys(n for n, _ in split_notes(reply, names))] or others[:1]
             if confirm:
                 # The best placed teammate checks: one that can run the tests, else one that can see the files.
-                to = max(others, key=lambda a: list(ACCESS.values()).index(abilities(a)))
-                text = reply + "\n\n" + CONFIRM_DONE.format(who=AGENTS[agent], done=DONE_MARK)
+                to = [max(others, key=lambda a: list(ACCESS.values()).index(abilities(a)))]
+                check = CONFIRM_DONE if job["mode"] == "build" else CONFIRM_RESEARCH
+                text = reply + "\n\n" + check.format(who=AGENTS[agent], done=DONE_MARK)
             if facts:
                 text += "\n\n" + facts
-            self.pass_on(job, to, text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
+            to = to[:1] + [a for a in to[1:] if self.worker.take_hop()]
+            self.pass_on(job, to if len(to) > 1 else to[0], text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
             return
         self.say("user", reply or "(empty reply)", changed=changed)
         if wants_relay and not done:
@@ -1103,7 +1169,8 @@ class Lane:
         since = (p.get("seen") or {}).get(agent, len(messages) if p["sessions"].get(agent) else 0)
         out = []
         for m in reversed(messages[since:]):
-            if m["from"] in ("bridge", agent) or m["to"] == agent or m["kind"] == "error":
+            if (m["from"] in ("bridge", agent) or m["to"] == agent or m.get("first") == agent or m["kind"] == "error"
+                    or isinstance(m["to"], list) and agent in m["to"]):
                 continue
             if m["to"] in ("all", "both") and (not new or m["text"] == job["text"]):
                 continue
@@ -1116,22 +1183,27 @@ class Lane:
         return MISSED.format(text="\n\n".join(reversed(out))) if out else ""
 
     def pass_on(self, job, to, text, shown=None, kind="message", confirming=False, changed=None):
-        """Send text to another agent: into its current work if it is busy, else as a new job."""
-        lane = self.worker.lane(to)
-        self.say(to, shown or text, kind, live=lane.job is not None, changed=changed)
-        lane.deliver(new_job(self.agent, text, job["relay"], job["mode"], confirming=confirming))
+        """Send text to another agent, or a list of them: into its current work if it is busy, else as a new job."""
+        lanes = [self.worker.lane(a) for a in (to if isinstance(to, list) else [to])]
+        self.say(to, shown or text, kind, live=any(x.job is not None for x in lanes), changed=changed)
+        for lane in lanes:
+            lane.deliver(new_job(self.agent, text, job["relay"], job["mode"], confirming=confirming, group=job["group"]))
 
 
 def name_of(who):
-    """The name of an agent, also of one that was removed."""
-    if who in ("user", "all", "both"):
+    """The name of an agent (also of one that was removed), or of several."""
+    if isinstance(who, list):
+        return " and ".join(name_of(a) for a in who)
+    if who in ("user", "all", "both", "team"):
         return "the user" if who == "user" else "everyone"
     return AGENTS.get(who) or (CONFIG["ais"].get(who) or {}).get("name", who)
 
 
-def new_job(sender, text, relay, mode, confirming=False, together=False):
+def new_job(sender, text, relay, mode, confirming=False, how=None, group=None):
+    """how: "decide" (the team decides who does what), "together" (all start at once), "only" (just this agent) or None.
+    group: the agents that take part; None is the whole team."""
     return {"sender": sender, "text": text, "relay": relay, "mode": mode if mode in MODES else "build",
-            "confirming": confirming, "together": together, "holder": {"proc": None}}
+            "confirming": confirming, "how": how, "group": group, "holder": {"proc": None}}
 
 
 class ProjectWorker:
@@ -1154,15 +1226,28 @@ class ProjectWorker:
             self.hops -= 1
             return True
 
+    def first(self, team):
+        """Who reads a message to the whole team first: one that is working, else the first that isn't a small local model."""
+        able = [a for a in team if spec_of(a).get("service") not in LOCAL] + team
+        return next((a for a in able if self.lane(a).job is not None), able[0])
+
     def submit(self, target, sender, text, relay, max_hops, mode):
-        """Send a message to one agent or to "all" of the team. Returns how each agent got it."""
+        """Send a message. target: "team" (they decide who does what), "all" (everyone starts at once),
+        a list (only these agents take part) or one agent (it starts, the relay goes on with the team).
+        Returns how each agent got it."""
         with self.lock:
             self.hops = max_hops
-        together = target in ("all", "both")
-        targets = team_of(read_project(self.pid) or {}) if together else [target]
-        together = together and len(targets) > 1
-        return {a: self.lane(a).deliver(new_job(sender, text, relay, mode, together=together and relay))
-                for a in targets}
+        team = team_of(read_project(self.pid) or {})
+        group = how = None
+        if target == "team":
+            targets, how = [self.first(team)], "decide"
+        elif target in ("all", "both"):
+            targets, how = team, "together"
+        elif isinstance(target, list):
+            targets, group, how = target, target, "together" if len(target) > 1 else "only"
+        else:
+            targets = [target]
+        return {a: self.lane(a).deliver(new_job(sender, text, relay, mode, how=how, group=group)) for a in targets}
 
     def stop(self, agent=None):
         for a, lane in list(self.lanes.items()):
@@ -1264,7 +1349,7 @@ def change_ais(data):
         raise ValueError("Give it a name of at most 24 letters, digits, spaces, dots or dashes.")
     with CONFIG_LOCK:
         taken = {n.lower() for k, n in AGENTS.items() if k != aid} | {"you", "user", "the user", "bridge", "all", "both",
-                                                                     "everyone", "name"}
+                                                                     "everyone", "team", "the team", "name"}
         if new["name"].lower() in taken:
             raise ValueError("That name is already used. Pick another one.")
         aid = aid or "ai-" + uuid.uuid4().hex[:8]
@@ -1347,6 +1432,7 @@ class Handler(BaseHTTPRequestHandler):
                                          for k, v in llm.SERVICES.items()},
                             "settings": {k: CONFIG.get(k, "") for k in SETTING_KEYS},
                             "efforts": EFFORTS,
+                            "projects_folder": str(projects_folder()),
                             "version": VERSION})
         elif path == "/api/phone":
             self.send_json(PHONE.status())
@@ -1425,10 +1511,20 @@ class Handler(BaseHTTPRequestHandler):
             # Windows "Copy as path" wraps the path in quotes; drop them.
             raw = (data.get("path") or "").strip().strip('"').strip("'").strip()
             path = os.path.abspath(os.path.expanduser(raw))
+            if data.get("new") and name:  # start from an idea: make a folder for it
+                try:
+                    path = new_folder(name)
+                except OSError as e:
+                    return self.send_json({"error": f"Couldn't make a folder: {e}"}, 400)
+            team = data.get("team")
+            if team is not None and (not isinstance(team, list) or not team or any(a not in AGENTS for a in team)):
+                return self.send_json({"error": "Pick at least one AI."}, 400)
             if not name or not os.path.isdir(path):
                 return self.send_json({"error": "Give a name and a folder that exists (no quotes needed)."}, 400)
             p = {"id": uuid.uuid4().hex[:12], "name": name, "path": path,
                  "sessions": {"claude": None, "codex": None}, "messages": []}
+            if team:
+                p["team"] = list(dict.fromkeys(team))
             with STORE_LOCK:
                 write_project(p)
             return self.send_json(p)
@@ -1442,15 +1538,22 @@ class Handler(BaseHTTPRequestHandler):
                 target = data.get("to")
                 text = (data.get("text") or "").strip()
                 target = "all" if target == "both" else target
-                if target not in (*team_of(p), "all") or not text:
+                team = team_of(p)
+                if isinstance(target, list):
+                    target = [a for a in team if a in target] if all(a in team for a in target) else None
+                elif target not in (*team, "all", "team"):
+                    target = None
+                if not target or not text:
                     return self.send_json({"error": "Pick an AI of this project's team and write a message."}, 400)
                 relay = bool(data.get("relay", True))
                 hops = int(data.get("max_hops") or CONFIG["default_max_hops"])
                 mode = data.get("mode") if data.get("mode") in MODES else "build"
                 update_project(pid, lambda p: p.update({"mode": mode}))
                 w = worker_for(pid)
-                live = any(w.lane(a).job for a in (team_of(p) if target == "all" else [target]))
-                add_message(pid, "user", target, text, live=live)
+                first = w.first(team) if target == "team" else None
+                reached = target if isinstance(target, list) else team if target == "all" else [first or target]
+                add_message(pid, "user", target if target in ("all", "team") or len(reached) > 1 else reached[0], text,
+                            live=any(w.lane(a).job for a in reached), first=first)
                 how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode)
                 return self.send_json({"ok": True, "delivery": how})
             if action == "stop":

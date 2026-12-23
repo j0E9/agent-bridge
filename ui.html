@@ -99,9 +99,10 @@
   #aiList .item button { padding:2px 8px; font-size:12px; }
   #aiForm label { display:block; font-size:12px; color:var(--muted); } #aiForm .cli { margin-bottom:8px; }
   dialog { width:min(440px,92vw); border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); padding:18px; }
+  #newWhere { overflow-wrap:anywhere; margin-bottom:8px; }
   dialog::backdrop { background:rgba(0,0,0,.5); } dialog h3 { margin:0 0 10px; }
-  #teamList label { display:flex; gap:8px; align-items:center; padding:7px 0; } #teamList input { width:auto; }
-  #teamList small { color:var(--muted); } #teamList b { color:var(--who); }
+  .team label { display:flex; gap:8px; align-items:center; padding:7px 0; } .team input { width:auto; }
+  .team small { color:var(--muted); } .team b { color:var(--who); } dialog label.cli { display:block; margin-bottom:8px; }
   .meta .chip.ask { background:#e0a800; color:#1d1d1b; border-color:#e0a800; font-weight:600; }
   footer { border-top:1px solid var(--line); padding:12px 20px; background:var(--panel); }
   .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-top:8px; }
@@ -111,7 +112,16 @@
   .row label { white-space:nowrap; }
   .row select { width:auto; }
   #status { color:var(--muted); font-size:13px; margin-left:auto; }
-  .empty { color:var(--muted); text-align:center; margin-top:20vh; }
+  .empty { color:var(--muted); text-align:center; margin-top:20vh; } .empty button { color:var(--text); margin-top:14px; }
+  .empty button.primary { color:var(--bg); }
+  #newBtn { width:100%; margin-bottom:4px; }
+  footer { position:relative; }
+  #names { position:absolute; left:20px; bottom:100%; min-width:220px; max-height:50vh; overflow:auto; background:var(--panel); border:1px solid var(--line);
+           border-radius:8px; box-shadow:0 4px 16px rgba(0,0,0,.3); padding:4px; z-index:1; }
+  #names div { padding:7px 10px; border-radius:5px; cursor:pointer; } #names div.on { background:var(--bg); } #names b { color:var(--who); } #names small { color:var(--muted); }
+  #tags { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:8px; font-size:13px; }
+  #tags button { padding:2px 10px; border-radius:14px; font-size:13px; color:var(--who); } #tags button.on { background:var(--who); color:var(--bg); border-color:var(--who); }
+  #goes { color:var(--muted); } #goes.bad { color:var(--err); }
   #bar, #shade { display:none; }
   #phoneBox img { display:block; width:100%; max-width:228px; border-radius:8px; margin:8px 0; }
   #phoneBox .code { font:600 16px ui-monospace,Consolas,monospace; user-select:all; }
@@ -147,6 +157,7 @@
   <h1 class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkFnZW50IEJyaWRnZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJhMmEyNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzE2MTYxNSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJhcmNoIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZTA4YTU1Ii8+PHN0b3Agb2Zmc2V0PSIuNSIgc3RvcC1jb2xvcj0iI2I5OTNkNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzZmYTBlZiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiByeD0iNTgiIGZpbGw9InVybCgjYmcpIi8+PHBhdGggZD0iTTQ0IDE3MCBIMjEyIiBzdHJva2U9IiNlY2VjZWEiIHN0cm9rZS1vcGFjaXR5PSIuMTgiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTY2IDE1NiBRMTI4IDI0IDE5MCAxNTYiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNhcmNoKSIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iOTciIGN5PSIxMDYiIHI9IjgiIGZpbGw9IiNlY2VjZWEiLz48Y2lyY2xlIGN4PSIxMjgiIGN5PSI5MCIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjE1OSIgY3k9IjEwNiIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iMTY0IiByPSIyOCIgZmlsbD0iI2UwOGE1NSIvPjxjaXJjbGUgY3g9IjE5MCIgY3k9IjE2NCIgcj0iMjgiIGZpbGw9IiM2ZmEwZWYiLz48Y2lyY2xlIGN4PSI2NiIgY3k9IjE2NCIgcj0iMTEiIGZpbGw9IiMxNjE2MTUiIGZpbGwtb3BhY2l0eT0iLjM1Ii8+PGNpcmNsZSBjeD0iMTkwIiBjeT0iMTY0IiByPSIxMSIgZmlsbD0iIzE2MTYxNSIgZmlsbC1vcGFjaXR5PSIuMzUiLz48L3N2Zz4=" alt="" width="26" height="26">Agent Bridge <small id="ver" class="cli"></small></h1>
   <div class="cli" id="clis"></div>
   <h2>Projects</h2>
+  <button id="newBtn" class="primary">Start something new</button>
   <div id="projects"></div>
   <h2>AIs</h2>
   <div id="aiList"></div>
@@ -160,7 +171,7 @@
     <div class="cli">Lower effort answers faster. Leave blank for each tool's default.</div>
     <button type="submit">Save</button> <span id="setMsg" class="cli"></span>
   </form>
-  <h2>Add a project</h2>
+  <h2>Use an existing folder</h2>
   <form id="addForm">
     <input id="pName" placeholder="Name, e.g. AI stock manual" required>
     <input id="pPath" placeholder="Folder path on this computer" required>
@@ -180,15 +191,16 @@
     <button id="teamBtn" title="Choose which AIs work on this project">Team</button>
   </header>
   <div id="threadWrap">
-    <div id="thread"><div class="empty">Pick a project from the list, or add one.</div></div>
+    <div id="thread"><div class="empty">What do you want to work on?<br><button class="primary" onclick="startNew()">Start something new</button></div></div>
     <button id="jump" hidden>New messages ↓</button>
   </div>
   <footer id="composer" hidden>
+    <div id="names" hidden></div>
     <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div id="tags"></div>
     <div class="row">
-      <label class="opt" title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
-        <select id="mode"><option value="build">Build together</option><option value="discuss">Discuss only</option></select></label>
-      <label>Send to <select id="to"></select></label>
+      <label class="opt" title="Build: they write, test and review code together until it works. Research: they look things up, develop the idea and write it down. Discuss: they only talk and plan.">Mode
+        <select id="mode"><option value="build">Build together</option><option value="research">Research or develop an idea</option><option value="discuss">Discuss only</option></select></label>
       <label class="opt"><input type="checkbox" id="relay" checked> Auto-relay between them</label>
       <label class="opt">Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
       <button class="primary" id="send">Send</button>
@@ -197,10 +209,22 @@
     </div>
   </footer>
 </main>
+<dialog id="newBox"><form id="newForm">
+  <h3>Start something new</h3>
+  <label class="cli">Your idea, question or plan<textarea id="newText" rows="5" required placeholder="For example: an app that reminds my family to drink water. Or: which solar panels make sense for a small house?"></textarea></label>
+  <label class="cli">What should they do? <select id="newMode">
+    <option value="research">Research it or develop the idea</option><option value="build">Build it</option></select></label>
+  <label class="cli">Name <input id="newName" maxlength="50" placeholder="automatic"></label>
+  <div class="cli">Who takes part</div>
+  <div id="newTeam" class="team"></div>
+  <div class="cli" id="newWhere"></div>
+  <div class="cli"><b class="no" id="newErr"></b></div>
+  <div class="row"><button class="primary" type="submit" id="newGo">Start</button><button type="button" id="newCancel">Cancel</button></div>
+</form></dialog>
 <dialog id="teamBox"><form method="dialog">
   <h3>Team for this project</h3>
   <div class="cli">They take turns in this order. Every AI you add gets the project's messages, and can read its files.</div>
-  <div id="teamList"></div>
+  <div id="teamList" class="team"></div>
   <div class="row"><button class="primary" id="teamSave" value="save">Save</button><button value="cancel">Cancel</button></div>
 </form></dialog>
 <dialog id="aiBox"><form id="aiForm">
@@ -222,10 +246,12 @@
 </form></dialog>
 <script>
 const $ = id => document.getElementById(id);
-const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge", both:"Everyone", all:"Everyone"};
+const NAMES = {claude:"Claude", codex:"Codex", user:"You", bridge:"Bridge", both:"Everyone", all:"Everyone", team:"Team"};
 const COLORS = ["#2e9e6b", "#a05fd0", "#c74f86", "#1f98a8", "#9a8420", "#7a78d8", "#cf5b4a", "#5f8f2f"];
-let ais = [], services = {}, efforts = {}, team = ["claude", "codex"];
-const isAI = id => !["user", "bridge", "all", "both"].includes(id);
+let ais = [], services = {}, efforts = {}, newFolders = "", team = ["claude", "codex"];
+const isAI = id => !["user", "bridge", "all", "both", "team"].includes(id);
+const nameOf = to => Array.isArray(to) ? list(to.map(nameOf)) : NAMES[to] || to;
+const reaches = (m, a) => [a, "both", "all", "team"].includes(m.to) || (Array.isArray(m.to) && m.to.includes(a));
 function color(id) {
   if (id === "claude" || id === "codex") return `var(--${id})`;
   const i = ais.filter(a => !a.builtin).findIndex(a => a.id === id);
@@ -233,7 +259,7 @@ function color(id) {
 }
 const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
 let current = null, shown = 0, asked = null, justOpened = false;
-const HOPS = {build: 20, discuss: 6};
+const HOPS = {build: 20, research: 14, discuss: 6};
 
 async function api(path, body) {
   const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}
@@ -263,6 +289,7 @@ function fillSettings(j) {
 async function loadProjects() {
   const j = await api("/api/projects");
   fillSettings(j);
+  newFolders = j.projects_folder;
   ais = j.ais; services = j.services; efforts = j.efforts;
   for (const a of ais) NAMES[a.id] = a.name;
   drawAIs();
@@ -583,7 +610,7 @@ function renderMessage(m) {
   if (done) text = text.replace(/\s*\[DONE\]\s*$/, "");
   const ask = m.kind === "question";
   if (m.from !== "user") text = text.replace(/\[ASK USER\]/, ask ? "\n\n---\n**Question for you:**" : "\n\n**Question:**");
-  d.innerHTML = `<div class="meta"><b class="${agent ? "ai" : m.from}">${esc(NAMES[m.from] || m.from)}</b> &rarr; ${esc(NAMES[m.to] || m.to)} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
+  d.innerHTML = `<div class="meta"><b class="${agent ? "ai" : m.from}">${esc(NAMES[m.from] || m.from)}</b> &rarr; ${esc(nameOf(m.to))}${m.first && team.length > 1 ? ` (${esc(nameOf(m.first))} starts)` : ""} &middot; ${new Date(m.time*1000).toLocaleTimeString()}` +
     (m.kind === "note" ? ` <span class="chip">note</span>` : "") +
     (m.live ? ` <span class="chip" title="Sent into the task that was already running">while working</span>` : "") +
     (m.changed ? ` <span class="chip" title="${esc(m.changed.join("\n") || "It changed nothing with its tools, whatever the text says")}">${m.changed.length ? `changed ${m.changed.length === 1 ? esc(m.changed[0].split("/").pop()) : m.changed.length + " files"}` : "no files changed"}</span>` : "") +
@@ -636,7 +663,7 @@ async function refresh() {
     return;
   }
   if (id !== current) return; // the user switched projects while this was loading
-  $("hTitle").textContent = p.name; $("hPath").textContent = p.path;
+  $("hTitle").textContent = $("barTitle").textContent = p.name; $("hPath").textContent = p.path;
   if (p.team.some(a => !NAMES[a])) await loadProjects(); // added on another screen
   drawTeam(p);
   $("status").textContent = p.status === "idle" ? "" : p.status;
@@ -653,10 +680,9 @@ async function refresh() {
   }
   // When an agent is waiting on the user, point the reply box at that agent.
   const waiting = team.find(a => {
-    const last = [...p.messages].reverse().find(m => m.from === a || (m.from === "user" && [a, "both", "all"].includes(m.to)));
+    const last = [...p.messages].reverse().find(m => m.from === a || (m.from === "user" && reaches(m, a)));
     return last && last.kind === "question" && !working.some(w => w.agent === a);
   }) || null;
-  if (waiting && waiting !== asked) $("to").value = waiting;
   asked = waiting;
   hint();
   drawWorking();
@@ -673,12 +699,67 @@ const touch = matchMedia("(pointer: coarse)").matches; // no Shift key there, so
 
 // Say what will happen to the message being written.
 function hint() {
-  const to = $("to").value, busy = working.filter(w => to === "all" || w.agent === to).map(w => NAMES[w.agent]);
+  const {to, outside} = target(), direct = Array.isArray(to) ? to : [to];
+  const busy = working.filter(w => to === "team" || to === "all" || direct.includes(w.agent)).map(w => NAMES[w.agent]);
   $("text").placeholder = (busy.length ? `Add to what ${list(busy)} ${busy.length > 1 ? "are" : "is"} doing now...`
-    : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message, or paste a proposal...") +
+    : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message. Type @ to choose who it's for...") +
     (touch ? "" : " (Enter to send, Shift+Enter for a new line)");
+  $("goes").textContent = outside.length ? `${list(outside)} ${outside.length > 1 ? "aren't" : "isn't"} in this project's team. Click Team to add.`
+    : to === "team" ? (team.length > 1 ? "For the team: they decide who does what" : `For ${NAMES[team[0]]}`)
+    : to === "all" ? "For everyone, all at once" : asked && asked === to ? `Answers ${NAMES[to]}'s question` : `Only for ${nameOf(to)}`;
+  $("goes").classList.toggle("bad", !!outside.length);
+  for (const b of $("tags").querySelectorAll("button"))
+    b.classList.toggle("on", b.dataset.tag === "all" ? to === "all" : Array.isArray(to) && to.includes(b.dataset.tag));
 }
-$("to").onchange = hint;
+
+// ---- Mentions: @Name says who a message is for. Without one, the team decides (or it answers the open question).
+const EVERYONE = ["everyone", "all", "both"];
+function mentionRe(names) {
+  const any = names.slice().sort((a, b) => b.length - a.length).map(n => n.replace(/[.+-]/g, "\\$&")).join("|");
+  return new RegExp(`(^|[^\\p{L}\\p{N}_@.\\/-])@(${any})(?![\\p{L}\\p{N}_]|-[\\p{L}\\p{N}])`, "giu");
+}
+function mentions(text) { // ids of the AIs named in the text, "all" and "team" included; code doesn't count
+  const ids = new Map([...EVERYONE.map(n => [n, "all"]), ["team", "team"]]);
+  for (const a of ais) if (!a.removed) ids.set(a.name.toLowerCase(), a.id);
+  const plain = text.replace(/```[\s\S]*?(```|$)|`[^`\n]*`/g, " ");
+  return [...new Set([...plain.matchAll(mentionRe([...ids.keys()]))].map(m => ids.get(m[2].toLowerCase())))];
+}
+function target() {
+  const named = mentions($("text").value), inside = named.filter(a => team.includes(a));
+  const outside = named.filter(a => isAI(a) && !team.includes(a)).map(a => NAMES[a]);
+  const to = named.includes("all") ? "all" : inside.length ? inside : named.includes("team") ? "team" : asked || "team";
+  return {to, outside};
+}
+function drawTags() {
+  $("tags").innerHTML = (team.length > 1 ? team.map(a => `<button type="button" data-tag="${a}" style="--who:${color(a)}">@${esc(NAMES[a])}</button>`).join("") +
+    `<button type="button" data-tag="all" style="--who:var(--text)">@everyone</button>` : "") + `<span id="goes"></span>`;
+  $("tags").querySelectorAll("button").forEach(b => b.onclick = () => {
+    const box = $("text"), id = b.dataset.tag, names = id === "all" ? EVERYONE : [NAMES[id]];
+    box.value = mentions(box.value).includes(id) ? box.value.replace(mentionRe(names), "$1").replace(/^ +/, "")
+      : `@${id === "all" ? "everyone" : NAMES[id]} ${box.value}`;
+    box.focus(); hint();
+  });
+}
+let picks = [], pick = 0;
+function suggest() { // the list that opens after typing @
+  const box = $("text"), m = box.value.slice(0, box.selectionStart).match(/(?:^|\s)@([\p{L}\p{N}_ .+-]{0,24})$/u);
+  const typed = m && m[1].toLowerCase();
+  picks = !m || team.length < 2 ? [] : [...team.map(a => [NAMES[a], (ais.find(x => x.id === a) || {}).kind === "llm" ? about(ais.find(x => x.id === a)) : "", color(a)]),
+    ["everyone", "all start at once", "var(--text)"], ["team", "they decide", "var(--text)"]].filter(([n]) => n.toLowerCase().startsWith(typed) && n.toLowerCase() !== typed);
+  pick = 0; drawPicks();
+}
+function drawPicks() {
+  $("names").hidden = !picks.length;
+  $("names").innerHTML = picks.map(([n, what, c], i) => `<div class="${i === pick ? "on" : ""}" style="--who:${c}"><b>@${esc(n)}</b> <small>${esc(what)}</small></div>`).join("");
+  [...$("names").children].forEach((d, i) => d.onmousedown = e => { e.preventDefault(); choose(i); });
+}
+function choose(i) {
+  const box = $("text"), at = box.selectionStart, start = box.value.slice(0, at).lastIndexOf("@");
+  box.setRangeText(`@${picks[i][0]} `, start, at, "end");
+  picks = []; drawPicks(); hint();
+}
+$("text").oninput = () => { suggest(); hint(); };
+$("text").onblur = () => { picks = []; drawPicks(); };
 
 let working = [];
 function drawWorking() {
@@ -724,10 +805,10 @@ $("addForm").onsubmit = async e => {
 };
 
 async function send() {
-  const text = $("text").value.trim();
-  if (!text || !current) return;
+  const text = $("text").value.trim(), {to, outside} = target();
+  if (!text || !current || outside.length) return;
   try {
-    await api(`/api/projects/${current}/send`, {to:$("to").value, text, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
+    await api(`/api/projects/${current}/send`, {to, text, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
     $("text").value = ""; follow = true; refresh();
   } catch (err) { alert(err.message); }
 }
@@ -735,6 +816,12 @@ $("send").onclick = send;
 $("mode").onchange = () => { $("hops").value = HOPS[$("mode").value]; };
 // Enter sends; Shift+Enter starts a new line. Leave Enter alone while an input method is composing text.
 $("text").onkeydown = e => {
+  if (picks.length && !e.isComposing) {
+    const move = {ArrowDown: 1, ArrowUp: -1}[e.key];
+    if (move) { e.preventDefault(); pick = (pick + move + picks.length) % picks.length; drawPicks(); return; }
+    if ((e.key === "Enter" && !e.shiftKey) || e.key === "Tab") { e.preventDefault(); choose(pick); return; }
+    if (e.key === "Escape") { picks = []; drawPicks(); return; }
+  }
   if (!touch && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 };
 $("stop").onclick = () => current && api(`/api/projects/${current}/stop`, {}).then(refresh);
@@ -760,10 +847,7 @@ function drawTeam(p) {
     const sid = prompt(`Paste the ${NAMES[b.dataset.set]} session ID to continue:`);
     if (sid) api(`/api/projects/${current}/session`, {agent:b.dataset.set, session_id:sid}).then(refresh);
   });
-  const to = $("to").value;
-  $("to").innerHTML = team.map(a => `<option value="${a}">${esc(NAMES[a])}</option>`).join("") +
-    (team.length > 1 ? `<option value="all">${team.length > 2 ? "Everyone" : "Both"} at once</option>` : "");
-  $("to").value = team.includes(to) || (to === "all" && team.length > 1) ? to : team[0];
+  drawTags(); hint();
 }
 const MAY = {read: "reads files", edit: "changes files", full: "changes files, runs commands"};
 function about(a) {
@@ -771,19 +855,54 @@ function about(a) {
   const s = services[a.service] || {};
   return `${s.local ? "local" : "cloud"}: ${s.name}, ${a.model}`;
 }
+function drawChoice(box, chosen) { // checkboxes for who takes part
+  const usable = ais.filter(a => !a.removed);
+  const order = [...chosen, ...usable.map(a => a.id).filter(a => !chosen.includes(a))];
+  box.innerHTML = order.map(id => usable.find(a => a.id === id)).filter(Boolean).map(a =>
+    `<label style="--who:${color(a.id)}"><input type="checkbox" value="${a.id}" ${chosen.includes(a.id) ? "checked" : ""}>` +
+    `<span><b>${esc(a.name)}</b> <small>${esc(about(a))}</small></span></label>`).join("");
+}
+const chosen = box => [...box.querySelectorAll("input:checked")].map(i => i.value);
+
+// Start from an idea or a question: the app makes a folder for it and gives the message to the team.
+async function startNew() {
+  closeMenu();
+  await loadProjects();
+  $("newErr").textContent = "";
+  $("newWhere").textContent = `Files go in a new folder in ${newFolders}`;
+  drawChoice($("newTeam"), ais.filter(a => !a.removed).map(a => a.id));
+  $("newBox").showModal(); $("newText").focus();
+}
+$("newBtn").onclick = startNew;
+$("newCancel").onclick = () => $("newBox").close();
+$("newForm").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("newText").value.trim(), mode = $("newMode").value, who = chosen($("newTeam"));
+  let name = $("newName").value.trim();
+  if (!text) return;
+  if (!who.length) { $("newErr").textContent = "Pick at least one AI."; return; }
+  if (!name) { // the first words of the idea
+    for (const w of text.replace(/[^\p{L}\p{N}\s'-]/gu, " ").split(/\s+/).filter(Boolean)) if ((name + " " + w).length <= 40) name = (name + " " + w).trim(); else break;
+    name = name || "New project"; name = name[0].toUpperCase() + name.slice(1);
+  }
+  $("newGo").disabled = true;
+  try {
+    const p = await api("/api/projects", {new: true, name, team: who});
+    await api(`/api/projects/${p.id}/send`, {to: "team", text, relay: true, max_hops: HOPS[mode], mode});
+    $("newText").value = $("newName").value = ""; $("newBox").close(); $("relay").checked = true;
+    open(p.id);
+  } catch (err) { $("newErr").textContent = err.message; }
+  $("newGo").disabled = false;
+};
 $("teamBtn").onclick = async () => {
   await loadProjects();
-  const usable = ais.filter(a => !a.removed);
-  const order = [...team, ...usable.map(a => a.id).filter(a => !team.includes(a))];
-  $("teamList").innerHTML = order.map(id => usable.find(a => a.id === id)).filter(Boolean).map(a =>
-    `<label style="--who:${color(a.id)}"><input type="checkbox" value="${a.id}" ${team.includes(a.id) ? "checked" : ""}>` +
-    `<span><b>${esc(a.name)}</b> <small>${esc(about(a))}</small></span></label>`).join("");
+  drawChoice($("teamList"), team);
   $("teamBox").returnValue = "";
   $("teamBox").showModal();
 };
 $("teamBox").onclose = () => {
   if ($("teamBox").returnValue !== "save") return;
-  const picked = [...$("teamList").querySelectorAll("input:checked")].map(i => i.value);
+  const picked = chosen($("teamList"));
   api(`/api/projects/${current}/team`, {team: picked}).then(refresh, e => alert(e.message));
 };
 
@@ -891,7 +1010,7 @@ function drawPhones(p) {
 function phoneDo(what) { api("/api/phone", what).then(drawPhones, e => alert(e.message)); }
 if (!onPhone) api("/api/phone").then(drawPhones, () => {});
 
-hint();
+drawTags(); hint();
 loadProjects().then(() => { const last = localStorage.getItem("bridge.project"); if (last) open(last); else document.body.classList.add("menu-open"); }).catch(() => {});
 setInterval(refresh, 1500);
 </script>
