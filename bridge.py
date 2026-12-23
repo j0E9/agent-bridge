@@ -131,7 +131,9 @@ SHORT_RULE = ("Keep this chat reply short, about 250 words at most: what you did
               "Put any long document in a Markdown file in the project and give its path.")
 # Also sent with every message, so sessions started before this feature know it too.
 LIVE_RULE = ("You may get new messages while you work, from the user or {other}. Take them into account right away "
-             "along with your current task, without starting over.")
+             "along with your current task, without starting over. Never sleep or poll to wait for {other}: do "
+             "something else useful, or if nothing is left, end your reply; you are called again as soon as "
+             "{other} sends something.")
 NOTE_RULE = ("To send {other} a note without stopping, write a line that starts with {mark} before your next tool "
              "call; {other} gets it at once, even in the middle of its own work.")
 TOGETHER = ("The user sent this to you and {other} at the same time, and {other} is starting on it now too. "
