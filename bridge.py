@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
 
+import anywhere
 import keys
 import llm
 import phone
@@ -78,6 +79,8 @@ DEFAULT_CONFIG = {
     "phone_access": False,
     "phone_host": "0.0.0.0",
     "phone_port": 8766,
+    # The address of your own relay, to use the phone from any network. See anywhere.py.
+    "phone_relay": "",
     # Where "Start something new" makes its folders. Empty: "Agent Bridge" in your home folder.
     "projects_folder": "",
     # The AIs you added in the app, by id. Their keys are kept apart, see keys.py.
@@ -1500,6 +1503,16 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "off":
                 save_config({"phone_access": False})
                 PHONE.stop()
+            elif action == "relay":
+                try:
+                    address = str(data.get("address") or "").strip()
+                    address = anywhere.clean_address(address) if address else ""
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                save_config({"phone_relay": address})
+                PHONE.set_relay(address)
+                if address and not PHONE.start(PhoneHandler):
+                    save_config({"phone_access": True})
             elif action == "remove":
                 PHONE.remove(str(data.get("id")))
             else:
@@ -1650,7 +1663,8 @@ class PhoneHandler(Handler):
             super().do_POST()
 
 
-PHONE = phone.PhoneAccess(HOME, Server, CONFIG["phone_host"], int(CONFIG["phone_port"]))
+PHONE = phone.PhoneAccess(HOME, Server, CONFIG["phone_host"], int(CONFIG["phone_port"]),
+                          CONFIG["phone_relay"])
 
 
 def stop_all_agents():

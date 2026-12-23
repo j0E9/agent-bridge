@@ -46,6 +46,7 @@ jobs:
         run: |
           pip install pyinstaller cryptography segno certifi ${{ matrix.pip }}
           python tests/test_team.py
+          python tests/test_anywhere.py
           pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test

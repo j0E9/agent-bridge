@@ -2,6 +2,7 @@ package io.github.j0e9.agentbridge;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.ApplicationInfo;
 
 import org.json.JSONArray;
 import org.json.JSONException;
@@ -47,9 +48,11 @@ final class Computer {
     }
 
     private final SharedPreferences store;
+    private final boolean test;
 
     Computer(Context context) {
         store = context.getSharedPreferences("computer", Context.MODE_PRIVATE);
+        test = (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
     }
 
     boolean paired() { return store.contains("token"); }
@@ -63,7 +66,7 @@ final class Computer {
     String pair(String addresses, String code, String phoneName) throws IOException {
         String clean = code.toUpperCase(Locale.ROOT).replaceAll("[^A-Z0-9]", "");
         // Finding the address sends nothing secret; the proof below is what counts.
-        String address = first(addresses, a -> {
+        String address = first(addresses, (a, entry) -> {
             Reply r = request(a, "/phone/where", null, null, null);
             if (r.status != 401) throw new IOException("That isn't Agent Bridge.");
             return a;
@@ -93,14 +96,14 @@ final class Computer {
     /** Finds the paired computer and returns the address to use now. */
     String find() throws IOException {
         String token = token(), pin = fingerprint();
-        return first(addresses(), a -> {
+        return first(addresses(), (a, entry) -> {
             Reply r = request(a, "/phone/where", null, pin, token);
             if (r.status == 401) throw new NotPaired("This phone was removed on the computer. Connect it again.");
             if (r.status != 200) throw new IOException("Error " + r.status);
             try { // The computer may have got new addresses since; keep the one that works first.
                 JSONArray now = new JSONObject(r.body).getJSONArray("addresses");
                 LinkedHashSet<String> all = new LinkedHashSet<>();
-                all.add(a);
+                all.add(entry);
                 for (int i = 0; i < now.length(); i++) all.add(now.getString(i));
                 setAddresses(String.join(",", all));
             } catch (JSONException e) {
@@ -110,21 +113,32 @@ final class Computer {
         });
     }
 
-    private interface Try { String at(String address) throws IOException; }
+    /** address: where to connect. entry: how it's written in the list of addresses. */
+    private interface Try { String at(String address, String entry) throws IOException; }
 
-    /** Tries all addresses at once and returns the first that works. */
-    private static String first(String addresses, Try attempt) throws IOException {
+    /**
+     * Tries all addresses at once and returns the first that works. An address with a relay
+     * is tried a little later, because the direct way is faster on the same Wi-Fi. For that
+     * one, "at" gets the address on this phone that leads through the relay.
+     */
+    private String first(String addresses, Try attempt) throws IOException {
         List<String> list = new ArrayList<>();
+        boolean relay = false;
         for (String a : addresses.split("[,\\s]+")) {
+            if (Tunnel.isRelay(a)) { list.add(a); relay = true; continue; }
             a = a.replaceFirst("^https?://", "").replaceFirst("/.*$", "");
             if (!a.isEmpty()) list.add(a.contains(":") ? a : a + ":" + PORT);
         }
         if (list.isEmpty()) throw new IOException("Type the computer's address first.");
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(list.size(), 8));
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(list.size(), 16));
         try {
             CompletionService<Object> done = new ExecutorCompletionService<>(pool);
             for (String a : list) done.submit(() -> {
-                try { return attempt.at(a); } catch (IOException | RuntimeException e) { return e; }
+                try {
+                    if (!Tunnel.isRelay(a)) return attempt.at(a, a);
+                    Thread.sleep(700);
+                    return attempt.at(Tunnel.open(a, test), a);
+                } catch (IOException | RuntimeException e) { return e; }
             });
             NotPaired refused = null;
             for (int i = 0; i < list.size(); i++) {
@@ -134,7 +148,8 @@ final class Computer {
             }
             if (refused != null) throw refused;
             throw new IOException("Can't reach your computer. Check that Agent Bridge is open there, the computer is awake, "
-                    + "and both are on the same Wi-Fi.");
+                    + (relay ? "and both have internet." : "and both are on the same Wi-Fi. To use other networks, set up "
+                    + "From anywhere on the computer, then scan a new code."));
         } catch (InterruptedException | java.util.concurrent.ExecutionException e) {
             throw new IOException("Stopped.");
         } finally {

@@ -30,7 +30,7 @@
   button:disabled { opacity:.5; cursor:default; }
   form > * { margin-bottom:6px; }
   .cli { font-size:12px; color:var(--muted); }
-  .cli b.ok { color:#2e7d32; } .cli b.no { color:var(--err); }
+  .cli b.ok, .item b.ok { color:#2e7d32; } .cli b.no, .item b.no { color:var(--err); }
   main { display:flex; flex-direction:column; min-width:0; min-height:0; }
   header { padding:12px 20px; border-bottom:1px solid var(--line); background:var(--panel); display:flex; gap:16px; align-items:center; flex-wrap:wrap; }
   header .title { font-weight:600; font-size:15px; }
@@ -998,14 +998,22 @@ function drawPhones(p) {
   const box = $("phoneBox");
   box.innerHTML = (p.error ? `<div class="cli"><b class="no">${esc(p.error)}</b></div>` : "") +
     (p.qr ? `<div class="cli">In the Agent Bridge app on your phone, tap <b>Scan the code</b>:</div><img src="${esc(p.qr)}" alt="QR code to connect a phone">
-      <div class="cli">Or type it in. Address: ${p.addresses.slice(0, 3).map(a => `<b>${esc(a)}</b>`).join(" or ")}</div><div class="code">${esc(p.code)}</div>
-      <div class="cli">Works once, for ${Math.ceil(p.seconds / 60)} more min. Use the same Wi-Fi on both. If Windows asks, allow access on private networks.</div>`
+      <div class="cli">Or type it in. Address: ${p.addresses.filter(a => !a.includes("/")).slice(0, 3).map(a => `<b>${esc(a)}</b>`).join(" or ")}</div><div class="code">${esc(p.code)}</div>
+      <div class="cli">Works once, for ${Math.ceil(p.seconds / 60)} more min. ${p.relay.connected ? "Your phone can be on any network." : "Use the same Wi-Fi on both. If Windows asks, allow access on private networks."}</div>`
       : `<div class="cli">Use Agent Bridge from your Android phone. A connected phone can use everything in the chat, including having the AIs run commands here.</div>`) +
     p.phones.map(f => `<div class="item"><span>${esc(f.name)}<br><small class="cli">since ${new Date(f.added * 1000).toLocaleDateString()}</small></span><button data-remove="${esc(f.id)}">Remove</button></div>`).join("") +
-    `<button data-act="connect">${p.qr ? "New code" : "Connect a phone"}</button> ` + (p.on ? `<button data-act="off">Turn off</button>` : "");
+    `<button data-act="connect">${p.qr ? "New code" : "Connect a phone"}</button> ` + (p.on ? `<button data-act="off">Turn off</button>` : "") +
+    (p.relay.address
+      ? `<div class="item"><span>From anywhere: ${!p.on ? "off" : p.relay.connected ? `<b class="ok">on</b>` : p.relay.error ? `<b class="no">not connected</b>` : "connecting..."}<br><small class="cli">${esc(p.relay.error || p.relay.address)}</small></span><button data-relay="">Remove</button></div>`
+      : `<div class="item"><span>From anywhere: off<br><small class="cli">Now the phone needs the same Wi-Fi.</small></span><button data-relay="new">Set up</button></div>`);
+  box.querySelectorAll("[data-relay]").forEach(b => b.onclick = () => {
+    if (!b.dataset.relay) return confirm("Stop using the phone from other networks? It will still work on the same Wi-Fi.") && phoneDo({action: "relay", address: ""});
+    const address = prompt("Use the phone on any network, through your own free relay. The README explains how to make one (step 4).\n\nPaste the relay's address:");
+    if (address && address.trim()) phoneDo({action: "relay", address});
+  });
   box.querySelectorAll("[data-act]").forEach(b => b.onclick = () => phoneDo({action: b.dataset.act}));
   box.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => phoneDo({action: "remove", id: b.dataset.remove}));
-  if (p.qr) phoneTimer = setTimeout(() => api("/api/phone").then(drawPhones, () => {}), 3000); // shows when the phone has connected
+  if (p.qr || p.on && p.relay.address && !p.relay.connected) phoneTimer = setTimeout(() => api("/api/phone").then(drawPhones, () => {}), 3000); // shows when the phone has connected
 }
 function phoneDo(what) { api("/api/phone", what).then(drawPhones, e => alert(e.message)); }
 if (!onPhone) api("/api/phone").then(drawPhones, () => {});
