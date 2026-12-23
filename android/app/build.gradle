@@ -1,0 +1,42 @@
+plugins { id "com.android.application" }
+
+// The phone app has the same version as the computer app.
+def appVersion = file("../../VERSION").text.trim()
+def (major, minor, patch) = appVersion.tokenize(".")*.toInteger()
+def keystore = System.getenv("ANDROID_KEYSTORE")
+
+android {
+    namespace "io.github.j0e9.agentbridge"
+    compileSdk 36
+    defaultConfig {
+        applicationId "io.github.j0e9.agentbridge"
+        minSdk 26
+        targetSdk 36
+        versionCode major * 10000 + minor * 100 + patch
+        versionName appVersion
+    }
+    signingConfigs {
+        if (keystore) release {
+            storeFile file(keystore)
+            storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            keyAlias "agentbridge"
+            keyPassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        }
+    }
+    buildTypes {
+        release {
+            minifyEnabled false
+            // Without the release key the app still installs, but a later version can't update it.
+            signingConfig keystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation "com.journeyapps:zxing-android-embedded:4.3.0" // reads the QR code
+    implementation "androidx.core:core:1.13.1" // the QR reader needs it but does not bring it along
+}

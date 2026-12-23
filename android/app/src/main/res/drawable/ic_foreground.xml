@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- assets/logo.svg, scaled to stay inside the part every launcher shows. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="256" android:viewportHeight="256">
+    <group android:pivotX="128" android:pivotY="128" android:scaleX="0.62" android:scaleY="0.62">
+        <path android:pathData="M44,170 H212" android:strokeWidth="8" android:strokeAlpha="0.18" android:strokeColor="#ECECEA" android:strokeLineCap="round" />
+        <path android:pathData="M66,156 Q128,24 190,156" android:strokeWidth="18" android:strokeLineCap="round">
+            <aapt:attr name="android:strokeColor">
+                <gradient android:type="linear" android:startX="66" android:startY="0" android:endX="190" android:endY="0">
+                    <item android:offset="0" android:color="#E08A55" />
+                    <item android:offset="0.5" android:color="#B993D6" />
+                    <item android:offset="1" android:color="#6FA0EF" />
+                </gradient>
+            </aapt:attr>
+        </path>
+        <path android:fillColor="#ECECEA" android:pathData="M89,106a8,8 0,1 0,16 0a8,8 0,1 0,-16 0M120,90a8,8 0,1 0,16 0a8,8 0,1 0,-16 0M151,106a8,8 0,1 0,16 0a8,8 0,1 0,-16 0" />
+        <path android:fillColor="#E08A55" android:pathData="M38,164a28,28 0,1 0,56 0a28,28 0,1 0,-56 0" />
+        <path android:fillColor="#6FA0EF" android:pathData="M162,164a28,28 0,1 0,56 0a28,28 0,1 0,-56 0" />
+        <path android:fillColor="#161615" android:fillAlpha="0.35" android:pathData="M55,164a11,11 0,1 0,22 0a11,11 0,1 0,-22 0M179,164a11,11 0,1 0,22 0a11,11 0,1 0,-22 0" />
+    </group>
+</vector>

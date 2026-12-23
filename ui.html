@@ -102,9 +102,37 @@
   .row select { width:auto; }
   #status { color:var(--muted); font-size:13px; margin-left:auto; }
   .empty { color:var(--muted); text-align:center; margin-top:20vh; }
+  #bar, #shade { display:none; }
+  #phoneBox img { display:block; width:100%; max-width:228px; border-radius:8px; margin:8px 0; }
+  #phoneBox .code { font:600 16px ui-monospace,Consolas,monospace; user-select:all; }
+  #phoneBox .cli { margin:6px 0; overflow-wrap:anywhere; }
+  #phoneBox .item { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:6px 0; font-size:13px; }
+  #phoneBox .item button { padding:2px 8px; font-size:12px; }
+  .on-phone .pc-only { display:none; }
+  @media (max-width:760px), (max-height:480px) { /* phones: the project list slides in, the chat gets the whole screen */
+    body { grid-template-columns:minmax(0,1fr); grid-template-rows:100vh; grid-template-rows:100dvh; height:100vh; height:100dvh; }
+    aside { position:fixed; inset:0 auto 0 0; width:min(320px,86vw); z-index:3; transform:translateX(-100%); visibility:hidden; transition:transform .2s, visibility .2s; }
+    .menu-open aside { transform:none; visibility:visible; }
+    .menu-open #shade { display:block; position:fixed; inset:0; z-index:2; background:rgba(0,0,0,.5); }
+    #bar { display:flex; align-items:center; gap:8px; padding:6px 8px; border-bottom:1px solid var(--line); background:var(--panel); }
+    #bar b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:16px; }
+    #bar button { min-width:44px; min-height:44px; border:none; background:none; font-size:20px; }
+    header { padding:10px 14px; gap:8px; } header .path { overflow-wrap:anywhere; } header .title { display:none; }
+    body:not(.options) header, body:not(.options) .opt { display:none; }
+    .sess { flex-wrap:wrap; }
+    input, select, textarea { font-size:16px; } /* smaller text makes phones zoom in */
+    button { min-height:40px; } .meta .copy, .sess button, #working button, .more { min-height:32px; padding:3px 10px; }
+    .proj { padding:11px 10px; }
+    #thread { padding:12px 10px; } .msg { padding:10px 12px; }
+    #working { grid-template-columns:minmax(0,1fr); }
+    footer { padding:8px 10px; } #text { min-height:44px; }
+    #status { flex-basis:100%; margin:0; } #status:empty { display:none; }
+  }
+  @media (max-height:480px) { #text { height:44px; } #bar button { min-height:36px; } #bar { padding:2px 8px; } } /* a phone held sideways */
 </style>
 </head>
 <body>
+<div id="shade"></div>
 <aside>
   <h1 class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkFnZW50IEJyaWRnZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJhMmEyNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzE2MTYxNSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJhcmNoIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZTA4YTU1Ii8+PHN0b3Agb2Zmc2V0PSIuNSIgc3RvcC1jb2xvcj0iI2I5OTNkNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzZmYTBlZiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiByeD0iNTgiIGZpbGw9InVybCgjYmcpIi8+PHBhdGggZD0iTTQ0IDE3MCBIMjEyIiBzdHJva2U9IiNlY2VjZWEiIHN0cm9rZS1vcGFjaXR5PSIuMTgiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTY2IDE1NiBRMTI4IDI0IDE5MCAxNTYiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNhcmNoKSIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iOTciIGN5PSIxMDYiIHI9IjgiIGZpbGw9IiNlY2VjZWEiLz48Y2lyY2xlIGN4PSIxMjgiIGN5PSI5MCIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjE1OSIgY3k9IjEwNiIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iMTY0IiByPSIyOCIgZmlsbD0iI2UwOGE1NSIvPjxjaXJjbGUgY3g9IjE5MCIgY3k9IjE2NCIgcj0iMjgiIGZpbGw9IiM2ZmEwZWYiLz48Y2lyY2xlIGN4PSI2NiIgY3k9IjE2NCIgcj0iMTEiIGZpbGw9IiMxNjE2MTUiIGZpbGwtb3BhY2l0eT0iLjM1Ii8+PGNpcmNsZSBjeD0iMTkwIiBjeT0iMTY0IiByPSIxMSIgZmlsbD0iIzE2MTYxNSIgZmlsbC1vcGFjaXR5PSIuMzUiLz48L3N2Zz4=" alt="" width="26" height="26">Agent Bridge <small id="ver" class="cli"></small></h1>
   <div class="cli" id="clis"></div>
@@ -126,8 +154,13 @@
     <button class="primary" type="submit">Add project</button>
     <div id="addErr" class="cli"></div>
   </form>
+  <div class="pc-only">
+    <h2>Phone</h2>
+    <div id="phoneBox"></div>
+  </div>
 </aside>
 <main>
+  <div id="bar"><button id="menu" aria-label="Projects and settings">☰</button><b id="barTitle">Agent Bridge</b><button id="options" aria-label="More options">⋯</button></div>
   <header id="head" hidden>
     <div><div class="title" id="hTitle"></div><div class="path" id="hPath"></div></div>
     <div class="sess">Claude: <code id="sClaude">new</code>
@@ -138,17 +171,17 @@
       <button data-set="codex" title="Continue an existing Codex session by ID">Use ID</button></div>
   </header>
   <div id="threadWrap">
-    <div id="thread"><div class="empty">Add a project on the left, or pick one.</div></div>
+    <div id="thread"><div class="empty">Pick a project from the list, or add one.</div></div>
     <button id="jump" hidden>New messages ↓</button>
   </div>
   <footer id="composer" hidden>
     <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)"></textarea>
     <div class="row">
-      <label title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
+      <label class="opt" title="Build: they write, test and review code together until it works. Discuss: they only talk and plan.">Mode
         <select id="mode"><option value="build">Build together</option><option value="discuss">Discuss only</option></select></label>
       <label>Send to <select id="to"><option value="claude">Claude</option><option value="codex">Codex</option><option value="both">Both at once</option></select></label>
-      <label><input type="checkbox" id="relay" checked> Auto-relay between them</label>
-      <label>Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
+      <label class="opt"><input type="checkbox" id="relay" checked> Auto-relay between them</label>
+      <label class="opt">Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
       <button class="primary" id="send">Send</button>
       <button id="stop" title="Stop both">Stop</button>
       <span id="status"></span>
@@ -162,11 +195,16 @@ let current = null, shown = 0, asked = null, justOpened = false;
 const HOPS = {build: 20, discuss: 6};
 
 async function api(path, body) {
-  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)} : {});
+  const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}
+    : onPhone ? {signal: AbortSignal.timeout(8000)} : {});
+  if (r.status === 401) location.href = "agentbridge://reconnect"; // this phone was removed on the computer
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
   return j;
 }
+
+let onPhone = location.protocol === "https:"; // only phone access uses https
+document.body.classList.toggle("on-phone", onPhone);
 
 let settingsLoaded = false;
 function fillSettings(j) {
@@ -184,6 +222,7 @@ function fillSettings(j) {
 async function loadProjects() {
   const j = await api("/api/projects");
   fillSettings(j);
+  $("barTitle").textContent = (j.projects.find(p => p.id === current) || {name: "Agent Bridge"}).name;
   $("ver").textContent = j.version ? "v" + j.version : "";
   $("clis").innerHTML = Object.entries(j.clis).map(([k,ok]) =>
     `${NAMES[k]} CLI: <b class="${ok?'ok':'no'}">${ok?'found':'not found'}</b>`).join(" &middot; ");
@@ -473,6 +512,16 @@ function replyHtml(text) {
 
 const LONG = 2500; // characters before a reply is folded
 
+async function copy(text) {
+  try { await navigator.clipboard.writeText(text); }
+  catch { // some phones only allow the older way
+    const t = document.createElement("textarea");
+    t.value = text; t.style.cssText = "position:fixed;opacity:0"; document.body.appendChild(t);
+    t.select(); const ok = document.execCommand("copy"); t.remove();
+    if (!ok) throw new Error("Couldn't copy.");
+  }
+}
+
 function renderMessage(m) {
   const d = document.createElement("div");
   d.className = `msg ${m.from} ${m.kind}`;
@@ -490,7 +539,7 @@ function renderMessage(m) {
     `<button class="copy" title="Copy this message">Copy</button></div>` +
     `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>`;
   d.querySelector(".copy").onclick = e => {
-    navigator.clipboard.writeText(m.text).then(() => { e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1200); });
+    copy(m.text).then(() => { e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1200); });
   };
   if (text.replace(/```mermaid[\s\S]*?```/g, "").length > LONG && !ask) {
     const body = d.querySelector(".body"), btn = document.createElement("button");
@@ -513,21 +562,27 @@ let follow = true;
 const gap = () => thread.scrollHeight - thread.scrollTop - thread.clientHeight;
 function toBottom() { thread.scrollTop = thread.scrollHeight; }
 thread.addEventListener("scroll", () => { follow = gap() < 80; if (follow) $("jump").hidden = true; });
+new ResizeObserver(() => { if (follow) toBottom(); }).observe(thread); // e.g. when a phone's keyboard opens
 $("jump").onclick = () => { $("jump").hidden = true; toBottom(); follow = true; };
 
 function open(id) {
   current = id; shown = 0; justOpened = true; working = []; asked = null; $("thread").innerHTML = "";
   follow = true; $("jump").hidden = true;
   localStorage.setItem("bridge.project", id);
-  $("head").hidden = false; $("composer").hidden = false;
+  $("head").hidden = false; $("composer").hidden = false; closeMenu();
   loadProjects(); refresh();
 }
 
+let misses = 0;
 async function refresh() {
   if (!current) return;
   const id = current;
   let p;
-  try { p = await api("/api/projects/" + id); } catch { return; }
+  try { p = await api("/api/projects/" + id); misses = 0; }
+  catch { // the phone app then looks for the computer again
+    if (onPhone && document.visibilityState === "visible" && ++misses === 4) location.href = "agentbridge://reconnect";
+    return;
+  }
   if (id !== current) return; // the user switched projects while this was loading
   $("hTitle").textContent = p.name; $("hPath").textContent = p.path;
   $("sClaude").textContent = p.sessions.claude || "new";
@@ -562,12 +617,14 @@ async function refresh() {
   else toBottom();
 }
 
+const touch = matchMedia("(pointer: coarse)").matches; // no Shift key there, so Enter starts a new line
+
 // Say what will happen to the message being written.
 function hint() {
   const to = $("to").value, busy = working.filter(w => to === "both" || w.agent === to).map(w => NAMES[w.agent]);
   $("text").placeholder = (busy.length ? `Add to what ${busy.join(" and ")} ${busy.length > 1 ? "are" : "is"} doing now...`
     : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message, or paste a proposal...") +
-    " (Enter to send, Shift+Enter for a new line)";
+    (touch ? "" : " (Enter to send, Shift+Enter for a new line)");
 }
 $("to").onchange = hint;
 
@@ -625,7 +682,7 @@ $("send").onclick = send;
 $("mode").onchange = () => { $("hops").value = HOPS[$("mode").value]; };
 // Enter sends; Shift+Enter starts a new line. Leave Enter alone while an input method is composing text.
 $("text").onkeydown = e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+  if (!touch && e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
 };
 $("stop").onclick = () => current && api(`/api/projects/${current}/stop`, {}).then(refresh);
 document.querySelectorAll("[data-reset]").forEach(b => b.onclick = () => {
@@ -637,7 +694,33 @@ document.querySelectorAll("[data-set]").forEach(b => b.onclick = () => {
   if (sid) api(`/api/projects/${current}/session`, {agent:b.dataset.set, session_id:sid}).then(refresh);
 });
 
-loadProjects().then(() => { const last = localStorage.getItem("bridge.project"); if (last) open(last); });
+// Phone layout: the menu and the extra options. closeMenu() says whether it closed something (Android's Back button).
+function closeMenu() { const was = document.body.classList.contains("menu-open"); document.body.classList.remove("menu-open"); return was; }
+$("menu").onclick = () => { document.body.classList.add("menu-open"); loadProjects(); };
+$("shade").onclick = closeMenu;
+$("options").onclick = () => { document.body.classList.toggle("options"); if (follow) toBottom(); };
+
+// Phone access, on the computer only.
+let phoneTimer;
+function drawPhones(p) {
+  clearTimeout(phoneTimer);
+  const box = $("phoneBox");
+  box.innerHTML = (p.error ? `<div class="cli"><b class="no">${esc(p.error)}</b></div>` : "") +
+    (p.qr ? `<div class="cli">In the Agent Bridge app on your phone, tap <b>Scan the code</b>:</div><img src="${esc(p.qr)}" alt="QR code to connect a phone">
+      <div class="cli">Or type it in. Address: ${p.addresses.slice(0, 3).map(a => `<b>${esc(a)}</b>`).join(" or ")}</div><div class="code">${esc(p.code)}</div>
+      <div class="cli">Works once, for ${Math.ceil(p.seconds / 60)} more min. Use the same Wi-Fi on both. If Windows asks, allow access on private networks.</div>`
+      : `<div class="cli">Use Agent Bridge from your Android phone. A connected phone can do everything in the chat, including having the AIs run commands here.</div>`) +
+    p.phones.map(f => `<div class="item"><span>${esc(f.name)}<br><small class="cli">since ${new Date(f.added * 1000).toLocaleDateString()}</small></span><button data-remove="${esc(f.id)}">Remove</button></div>`).join("") +
+    `<button data-act="connect">${p.qr ? "New code" : "Connect a phone"}</button> ` + (p.on ? `<button data-act="off">Turn off</button>` : "");
+  box.querySelectorAll("[data-act]").forEach(b => b.onclick = () => phoneDo({action: b.dataset.act}));
+  box.querySelectorAll("[data-remove]").forEach(b => b.onclick = () => phoneDo({action: "remove", id: b.dataset.remove}));
+  if (p.qr) phoneTimer = setTimeout(() => api("/api/phone").then(drawPhones, () => {}), 3000); // shows when the phone has connected
+}
+function phoneDo(what) { api("/api/phone", what).then(drawPhones, e => alert(e.message)); }
+if (!onPhone) api("/api/phone").then(drawPhones, () => {});
+
+hint();
+loadProjects().then(() => { const last = localStorage.getItem("bridge.project"); if (last) open(last); else document.body.classList.add("menu-open"); }).catch(() => {});
 setInterval(refresh, 1500);
 </script>
 </body>

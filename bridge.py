@@ -6,7 +6,8 @@ command-line tool in the project folder, resuming the same session each time.
 With auto-relay on, each reply is passed to the other agent until one of them
 ends with [DONE], the hop limit is reached, or you press Stop.
 
-Runs on Windows, macOS and Linux. Needs Python 3.9+ only (no extra packages).
+Runs on Windows, macOS and Linux. Needs Python 3.9+ only; phone access (phone.py)
+also needs the packages cryptography and segno.
 Usage:  python bridge.py            then open http://127.0.0.1:8765
 """
 import json
@@ -25,6 +26,8 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlparse
+
+import phone
 
 HOME = Path(os.environ.get("AGENT_BRIDGE_HOME", Path.home() / ".agent-bridge"))
 PROJECTS_DIR = HOME / "projects"
@@ -67,6 +70,10 @@ DEFAULT_CONFIG = {
     # (Claude --permission-mode auto, Codex --approve-for-me), so agents can run tests.
     # "blocked": no reviewer; commands that need approval are refused.
     "commands": "auto",
+    # Phone access: off until you turn it on in the app. See phone.py.
+    "phone_access": False,
+    "phone_host": "0.0.0.0",
+    "phone_port": 8766,
 }
 SETTING_KEYS = ("claude_model", "claude_effort", "codex_model", "codex_effort", "commands")
 COMMANDS = ("auto", "blocked")
@@ -966,7 +973,25 @@ def worker_for(pid):
 
 # ---------------------------------------------------------------- web server
 
+LOOPBACK = ("127.0.0.1", "localhost", "::1")
+
+
+def save_config(new):
+    """Change settings now and in config.json, keeping what else is in the file."""
+    CONFIG.update(new)
+    saved = {}
+    if CONFIG_FILE.exists():
+        try:
+            saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
+        except ValueError:
+            saved = {}
+    saved.update(new)
+    CONFIG_FILE.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+
+
 class Handler(BaseHTTPRequestHandler):
+    on_phone = False
+
     def log_message(self, *args):
         pass
 
@@ -982,14 +1007,27 @@ class Handler(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         return json.loads(self.rfile.read(n) or b"{}")
 
+    def skip_body(self):
+        # Before refusing: closing the connection with unread data would lose the answer.
+        length = self.headers.get("Content-Length") or "0"
+        self.rfile.read(min(int(length), 100_000) if length.isdigit() else 0)
+
     def check_origin(self):
         # Only accept requests from this app's own page.
         origin = self.headers.get("Origin")
         host = self.headers.get("Host", "")
         return origin is None or urlparse(origin).netloc == host
 
+    def check_host(self):
+        # A website can point its own name at 127.0.0.1 to get in here; its name gives it away.
+        if CONFIG["host"] not in LOOPBACK:
+            return True
+        return (urlparse("//" + self.headers.get("Host", "")).hostname or "") in LOOPBACK
+
     def do_GET(self):
         path = urlparse(self.path).path
+        if not self.check_host():
+            return self.send_json({"error": "forbidden"}, 403)
         if path == "/":
             html = (APP_DIR / "ui.html").read_bytes()
             self.send_response(200)
@@ -1003,6 +1041,8 @@ class Handler(BaseHTTPRequestHandler):
                             "settings": {k: CONFIG.get(k, "") for k in SETTING_KEYS},
                             "efforts": EFFORTS,
                             "version": VERSION})
+        elif path == "/api/phone":
+            self.send_json(PHONE.status())
         elif path.startswith("/api/projects/"):
             pid = path.split("/")[3]
             p = read_project(pid)
@@ -1016,7 +1056,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"error": "not found"}, 404)
 
     def do_POST(self):
-        if not self.check_origin():
+        if not self.check_host() or not self.check_origin():
+            self.skip_body()
             return self.send_json({"error": "forbidden"}, 403)
         parts = urlparse(self.path).path.strip("/").split("/")
         try:
@@ -1047,16 +1088,23 @@ class Handler(BaseHTTPRequestHandler):
                 if what == "model" and (len(v) > 80 or any(c.isspace() for c in v)):
                     return self.send_json({"error": "A model name can't contain spaces."}, 400)
                 new[k] = v
-            CONFIG.update(new)
-            saved = {}
-            if CONFIG_FILE.exists():
-                try:
-                    saved = json.loads(CONFIG_FILE.read_text(encoding="utf-8"))
-                except ValueError:
-                    saved = {}
-            saved.update(new)
-            CONFIG_FILE.write_text(json.dumps(saved, indent=2), encoding="utf-8")
+            save_config(new)
             return self.send_json({"ok": True, "settings": new})
+
+        if parts == ["api", "phone"]:
+            action = data.get("action")
+            if action == "connect":
+                if not PHONE.start(PhoneHandler):
+                    save_config({"phone_access": True})
+                    PHONE.new_code()
+            elif action == "off":
+                save_config({"phone_access": False})
+                PHONE.stop()
+            elif action == "remove":
+                PHONE.remove(str(data.get("id")))
+            else:
+                return self.send_json({"error": "bad request"}, 400)
+            return self.send_json(PHONE.status())
 
         if parts == ["api", "projects"]:
             name = (data.get("name") or "").strip()
@@ -1122,6 +1170,56 @@ class Server(ThreadingHTTPServer):
     # On Windows, address reuse lets a second server bind a port that is already in use.
     allow_reuse_address = sys.platform != "win32"
     daemon_threads = True
+
+
+class PhoneHandler(Handler):
+    """What a phone may do: everything in the chat, but not pairing phones or closing the app."""
+    protocol_version = "HTTP/1.1"  # keeps the encrypted connection open between requests
+    on_phone = True
+
+    def check_host(self):
+        return True  # phones use this computer's network address
+
+    def refuse(self, status, error):
+        self.close_connection = True  # there may be more unread data
+        self.send_json({"error": error}, status)
+
+    def let_in(self):
+        path = urlparse(self.path).path.rstrip("/")
+        blocked = "/" + path.strip("/") in ("/api/phone", "/api/quit")
+        signed_in = PHONE.serves(self.server) and PHONE.signed_in(self.headers.get("Cookie"))
+        if signed_in and not blocked:
+            return True
+        self.skip_body()
+        if not signed_in:
+            self.refuse(401, "This phone isn't connected.")
+        else:
+            self.refuse(403, "Do this on the computer.")
+
+    def do_GET(self):
+        if not self.let_in():
+            return
+        if urlparse(self.path).path == "/phone/where":
+            return self.send_json({"addresses": PHONE.addresses()})
+        super().do_GET()
+
+    def do_POST(self):
+        if urlparse(self.path).path == "/phone/pair" and PHONE.serves(self.server):
+            try:
+                size = int(self.headers.get("Content-Length") or 0)
+                data = self.body() if 0 < size <= 2000 else None
+            except ValueError:
+                data = None
+            reply = PHONE.pair(data) if isinstance(data, dict) else None
+            if reply:
+                return self.send_json(reply)
+            time.sleep(1)
+            return self.refuse(403, "The code is wrong or no longer valid.")
+        if self.let_in():
+            super().do_POST()
+
+
+PHONE = phone.PhoneAccess(HOME, Server, CONFIG["phone_host"], int(CONFIG["phone_port"]))
 
 
 def stop_all_agents():
@@ -1237,6 +1335,8 @@ def main():
             webbrowser.open(url)
             return
     RUNNING["server"] = server
+    if CONFIG["phone_access"]:
+        PHONE.start(PhoneHandler)
     url = f"http://{host}:{port}"
     print(f"Agent Bridge is running at {url}  (data in {HOME})")
     for k in AGENTS:
@@ -1247,6 +1347,7 @@ def main():
         threading.Thread(target=server.serve_forever, daemon=True).start()
         if open_window(url):
             stop_all_agents()
+            PHONE.stop()
             server.shutdown()
             server.server_close()  # free the port at once, for a newer copy taking over
             return

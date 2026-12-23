@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#191918</color>
+    <color name="panel">#222220</color>
+    <color name="line">#363633</color>
+    <color name="text">#ECECEA</color>
+    <color name="muted">#9A9A94</color>
+    <color name="error">#F97066</color>
+</resources>
