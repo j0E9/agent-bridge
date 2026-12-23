@@ -99,7 +99,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | Setting | Default | What it does |
 |---|---|---|
 | `port` | `8765` | Port the app runs on |
-| `timeout_minutes` | `30` | Longest time one AI reply can take |
+| `timeout_minutes` | `30` | Stop an AI after this long with no activity. There is no limit while it keeps working |
 | `default_max_hops` | `6` | Default relay limit |
 | `claude_args` | `["--permission-mode", "acceptEdits"]` | Extra arguments for `claude` |
 | `codex_new_args` | `["--sandbox", "workspace-write"]` | Extra arguments when starting a Codex session |

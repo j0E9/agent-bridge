@@ -13,6 +13,7 @@ import json
 import os
 import queue
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -224,18 +225,40 @@ def find_cli(name):
     return path
 
 
+def kill_tree(proc):
+    """Stop a CLI and everything it started. `claude` and `codex` are often small launchers,
+    so killing only the process we started would leave the agent itself running."""
+    if proc.poll() is not None:
+        return
+    try:
+        if sys.platform == "win32":
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
+                           timeout=15, creationflags=subprocess.CREATE_NO_WINDOW)
+        else:
+            os.killpg(proc.pid, signal.SIGKILL)  # run_cli() gives each CLI its own process group
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if proc.poll() is None:
+        proc.kill()
+
+
 def run_cli(cmd, prompt, cwd, proc_holder, on_event=None):
     """Run a CLI, feeding the prompt on stdin. Each JSON line of output is passed to
-    on_event as it arrives, so the user sees what the agent is doing."""
+    on_event as it arrives, so the user sees what the agent is doing.
+    There is no limit on the total time: a run is stopped only after timeout_minutes without any output."""
     kwargs = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
     proc = subprocess.Popen(
         cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
         text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs,
     )
     proc_holder["proc"] = proc
-    err_parts, timed_out = [], threading.Event()
+    err_parts, timed_out, finished = [], threading.Event(), threading.Event()
+    limit = CONFIG["timeout_minutes"] * 60
+    last_output = time.monotonic()
 
     def feed():
         try:
@@ -244,18 +267,24 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None):
         except OSError:
             pass
 
-    def expire():
-        timed_out.set()
-        proc.kill()
+    def watch():
+        while True:
+            left = last_output + limit - time.monotonic()
+            if left <= 0:
+                timed_out.set()
+                kill_tree(proc)
+                return
+            if finished.wait(left):
+                return
 
     err_thread = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
     err_thread.start()
     threading.Thread(target=feed, daemon=True).start()
-    timer = threading.Timer(CONFIG["timeout_minutes"] * 60, expire)
-    timer.start()
+    threading.Thread(target=watch, daemon=True).start()
     lines = []
     try:
         for line in proc.stdout:
+            last_output = time.monotonic()
             lines.append(line)
             if on_event:
                 try:
@@ -269,11 +298,11 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None):
                         pass
         proc.wait()
     finally:
-        timer.cancel()
+        finished.set()
         proc_holder["proc"] = None
     err_thread.join(timeout=5)
     if timed_out.is_set():
-        raise RuntimeError(f"Timed out after {CONFIG['timeout_minutes']} minutes.")
+        raise RuntimeError(f"Timed out: no activity for {CONFIG['timeout_minutes']} minutes.")
     return proc.returncode, "".join(lines), "".join(err_parts)
 
 
@@ -456,7 +485,7 @@ class ProjectWorker:
                 break
         proc = self.proc_holder.get("proc")
         if proc and proc.poll() is None:
-            proc.kill()
+            kill_tree(proc)
 
     def submit(self, target, sender, text, relay, max_hops, mode):
         self.stop_flag.clear()
