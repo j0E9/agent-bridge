@@ -90,7 +90,8 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 - **Both AIs can change files and run commands** (tests, builds) in the project folder. Each command is checked by the tool's own automatic reviewer (Claude `--permission-mode auto`, Codex `--approve-for-me`). To stop them running commands, set **Commands** to *Blocked* under **Speed**. Use Git so you can review or undo changes.
 - **While an AI works** you see a live panel with a timer and what it's doing now ("running npm test", "editing app.py").
-- **Replies stay short.** Both AIs are told to keep chat replies brief and put long plans or reports in a Markdown file in the project.
+- **Replies are written for you, not for programmers.** They start with the result, then say what was built, how it works and what was checked. Details meant for the other AI are folded away, and long reports go in a Markdown file in the project.
+- **Diagrams:** when something has several parts, the AI adds a flowchart (`mermaid` syntax) and the app draws it. Anything the app can't draw is shown as text.
 - **Every hop uses your Claude and Codex usage.** Lower the hop limit if you want to keep usage down.
 - **Both AIs can work at the same time in one project.** They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and send to one AI at a time if you want strict turns.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.

@@ -61,6 +61,13 @@
   .md pre code { border:none; padding:0; background:none; white-space:pre; }
   .md blockquote { margin:0 0 10px; padding:2px 12px; border-left:3px solid var(--line); color:var(--muted); }
   .md hr { border:none; border-top:1px solid var(--line); margin:14px 0; }
+  .md .diagram { overflow:auto; margin:0 0 12px; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--bg); text-align:center; }
+  .diagram svg { max-width:100%; height:auto; font:13px "Segoe UI",system-ui,sans-serif; }
+  .diagram text { fill:var(--text); text-anchor:middle; dominant-baseline:central; } .diagram .tagtext { font-size:12px; fill:var(--muted); }
+  .diagram .node { fill:var(--panel); stroke:var(--codex); stroke-width:1.4; } .diagram .choice { stroke:var(--claude); } .diagram .store { stroke:var(--muted); }
+  .diagram .edge { fill:none; stroke:var(--muted); stroke-width:1.4; } .diagram .dotted { stroke-dasharray:4 4; }
+  .diagram .tip { fill:var(--muted); } .diagram .tag { fill:var(--bg); }
+  .md details { margin:4px 0 10px; border-top:1px solid var(--line); padding-top:8px; } .md summary { cursor:pointer; color:var(--muted); font-size:13px; margin-bottom:6px; }
   .md .tbl { overflow:auto; margin:0 0 10px; }
   .md table { border-collapse:collapse; font-size:13px; }
   .md th, .md td { border:1px solid var(--line); padding:5px 9px; text-align:left; vertical-align:top; }
@@ -228,7 +235,9 @@ function md(src) {
     if (RE.fence.test(l)) {
       const buf = []; i++;
       while (i < L.length && !RE.fence.test(L[i])) buf.push(L[i++]);
-      i++; out.push(`<pre><code>${buf.join("\n")}</code></pre>`); continue;
+      i++;
+      const drawn = /mermaid/i.test(l) && diagram(unesc(buf.join("\n")));
+      out.push(drawn || `<pre><code>${buf.join("\n")}</code></pre>`); continue;
     }
     if ((m = l.match(RE.heading))) { const n = m[1].length; out.push(`<h${n}>${inline(m[2])}</h${n}>`); i++; continue; }
     if (RE.hr.test(l)) { out.push("<hr>"); i++; continue; }
@@ -280,6 +289,188 @@ function md(src) {
 }
 function unesc(s) { return s.replace(/&(amp|lt|gt|quot|#39);/g, (_, e) => ({amp:"&", lt:"<", gt:">", quot:'"', "#39":"'"}[e])); }
 
+// ---- Diagrams: draws the flowcharts agents write in ```mermaid blocks. It knows the common
+// flowchart syntax only; for anything else it returns null and the text is shown as code.
+function parseFlow(src) {
+  const nodes = new Map(), edges = [];
+  const lines = src.replace(/%%.*$/gm, "").split(/[\n;]/).map(l => l.trim()).filter(Boolean);
+  const head = (lines.shift() || "").match(/^(?:flowchart|graph)(?:\s+(TD|TB|LR|RL|BT))?$/i);
+  if (!head) return null;
+  const clean = t => t.trim().replace(/^"(.*)"$/s, "$1").replace(/<br\s*\/?>/gi, "\n").replace(/<[^>]+>|[`*]/g, "").trim();
+  const SHAPES = [["((", "))", "round"], ["([", "])", "round"], ["[(", ")]", "store"], ["[[", "]]", "box"], ["{{", "}}", "box"],
+    ["[/", "/]", "box"], ["[", "]", "box"], ["(", ")", "box"], ["{", "}", "choice"]];
+  for (let s of lines) {
+    if (/^(subgraph\b|end$|(direction|style|classDef|class|linkStyle|click)\s)/.test(s)) continue;
+    const eat = re => { const m = s.match(re); if (m) s = s.slice(m[0].length).trimStart(); return m; };
+    const group = () => {
+      const ids = [];
+      do {
+        const m = eat(/^\w+(?:[-.]\w+)*/);
+        if (!m) return null;
+        const id = m[0], shape = SHAPES.find(([o]) => s.startsWith(o));
+        if (!nodes.has(id)) nodes.set(id, {id, text: id, shape: "box"});
+        if (shape) {
+          const [o, c, kind] = shape, q = s.slice(o.length).match(/^\s*"[^"]*"\s*/);
+          const end = s.indexOf(c, o.length + (q ? q[0].length : 0));
+          if (end < 0) return null;
+          Object.assign(nodes.get(id), {text: clean(s.slice(o.length, end)) || id, shape: kind});
+          s = s.slice(end + c.length).trimStart();
+        }
+        eat(/^:::\w+/);
+        ids.push(id);
+      } while (eat(/^&/));
+      return ids;
+    };
+    let from = group();
+    if (!from) return null;
+    while (s) {
+      let m = eat(/^(<?)(-{2,}>|-{3,}|={2,}>|={3,}|-\.+->|-\.+-)\s*(?:\|([^|]*)\|)?/), label, line;
+      if (m) { line = m[2]; label = m[3]; }
+      else if ((m = eat(/^(<?)(--|==|-\.)\s*(.+?)\s*(-{2,}>|-{3,}|={2,}>|={3,}|\.+->|\.+-)/))) { line = m[2] + m[4]; label = m[3]; }
+      else return null;
+      const to = group();
+      if (!to) return null;
+      for (const a of from) for (const b of to)
+        edges.push({a, b, label: clean(label || ""), arrow: line.endsWith(">"), back: !!m[1], dotted: line.includes(".")});
+      from = to;
+    }
+  }
+  if (!nodes.size || nodes.size > 40 || edges.length > 80) return null;
+  return {nodes: [...nodes.values()], edges, across: /LR|RL/i.test(head[1] || "")};
+}
+
+const pen = document.createElement("canvas").getContext("2d");
+function wrapText(text, font, max) {
+  pen.font = font;
+  const lines = [];
+  for (const part of text.split("\n")) {
+    let line = "";
+    for (const word of part.split(/\s+/).flatMap(w => w.match(/.{1,26}/gu) || [])) {
+      const next = line ? line + " " + word : word;
+      if (line && pen.measureText(next).width > max) { lines.push(line); line = word; } else line = next;
+    }
+    lines.push(line);
+  }
+  return {lines, w: Math.max(...lines.map(l => pen.measureText(l).width))};
+}
+
+function diagram(src) {
+  const g = parseFlow(src);
+  if (!g) return null;
+  if (g.across) { const wide = drawFlow(g, true); if (wide.w <= 840) return wide.html; } // too wide for the chat: draw it downwards
+  return drawFlow(g, false).html;
+}
+
+function drawFlow(g, across) {
+  const FONT = '13px "Segoe UI", system-ui, sans-serif', SMALL = '12px "Segoe UI", system-ui, sans-serif', LH = 18;
+  const N = new Map(g.nodes.map(n => {
+    const t = wrapText(n.text, FONT, 170), k = n.shape === "choice";
+    return [n.id, {...n, lines: t.lines, w: Math.max(64, t.w * (k ? 1.45 : 1) + (k ? 40 : 28)),
+                   h: t.lines.length * LH * (k ? 1.6 : 1) + (k ? 26 : n.shape === "store" ? 30 : 18), rank: 0}];
+  }));
+  // Turn edges that close a loop around, so every edge points to a later layer.
+  const out = new Map(g.nodes.map(n => [n.id, []])), seen = new Map();
+  g.edges.forEach(e => { if (e.a !== e.b) out.get(e.a).push(e); });
+  const visit = id => {
+    seen.set(id, 1);
+    for (const e of out.get(id)) { if (seen.get(e.b) === 1) e.flip = true; else if (!seen.has(e.b)) visit(e.b); }
+    seen.set(id, 2);
+  };
+  g.edges.forEach(e => { e.flip = false; });
+  g.nodes.forEach(n => { if (!seen.has(n.id)) visit(n.id); });
+  const edges = g.edges.filter(e => e.a !== e.b).map(e => ({...e, s: e.flip ? e.b : e.a, t: e.flip ? e.a : e.b}));
+  for (let k = 0, moved = true; moved && k <= N.size; k++) {
+    moved = false;
+    for (const e of edges) if (N.get(e.t).rank < N.get(e.s).rank + 1) { N.get(e.t).rank = N.get(e.s).rank + 1; moved = true; }
+  }
+  // Long edges get an invisible stop in each layer they cross, so they go around boxes.
+  const layers = [], put = n => (layers[n.rank] = layers[n.rank] || []).push(n);
+  N.forEach(put);
+  for (const e of edges) {
+    const a = N.get(e.s), b = N.get(e.t);
+    e.path = [a];
+    for (let r = a.rank + 1; r < b.rank; r++) { const d = {rank: r, w: across ? 1 : 24, h: across ? 24 : 1, dummy: true}; put(d); e.path.push(d); }
+    e.path.push(b);
+    const mid = e.label && wrapText(e.label, SMALL, 130);
+    if (mid) e.tag = {...mid, w: mid.w + 10, h: mid.lines.length * 16 + 4};
+  }
+  const links = edges.flatMap(e => e.path.slice(1).map((n, i) => [e.path[i], n]));
+  // u: along a layer, v: from layer to layer.
+  const U = across ? "h" : "w", V = across ? "w" : "h", GAP = 28;
+  layers.forEach(l => l.forEach((n, i) => { n.u = i; }));
+  const near = (n, k) => { const x = links.filter(l => l[k] === n).map(l => l[1 - k].u); return x.length ? x.reduce((p, c) => p + c) / x.length : null; };
+  for (let pass = 0; pass < 6; pass++) {
+    const down = pass % 2 === 0;
+    for (const l of down ? layers : [...layers].reverse()) {
+      const want = new Map(l.map(n => [n, near(n, down ? 1 : 0) ?? n.u]));
+      l.sort((p, q) => want.get(p) - want.get(q)).forEach((n, i) => { n.u = i; });
+    }
+  }
+  const pack = (l, want) => { // place near the wanted spots without overlaps
+    let end = -Infinity;
+    l.forEach((n, i) => { n.u = Math.max(want[i], end + n[U] / 2); end = n.u + n[U] / 2 + GAP; });
+    const shift = l.reduce((p, n, i) => p + want[i] - n.u, 0) / l.length;
+    l.forEach(n => { n.u += shift; });
+  };
+  layers.forEach(l => { const total = l.reduce((p, n) => p + n[U] + GAP, -GAP); let x = -total / 2; pack(l, l.map(n => { const c = x + n[U] / 2; x += n[U] + GAP; return c; })); });
+  for (let pass = 0; pass < 8; pass++) {
+    const down = pass % 2 === 0;
+    for (const l of down ? layers : [...layers].reverse()) pack(l, l.map(n => near(n, down ? 1 : 0) ?? n.u));
+  }
+  let v = 0;
+  layers.forEach((l, r) => {
+    const size = Math.max(...l.map(n => n[V]));
+    l.forEach(n => { n.v = v + size / 2; });
+    const tags = edges.filter(e => e.tag && e.path[0].rank === r).map(e => e.tag[V]);
+    v += size + Math.max(40, ...tags.map(t => t + 26));
+  });
+  const xy = (u, w) => across ? [w, u] : [u, w];
+  const all = layers.flat(), box = [Infinity, Infinity, -Infinity, -Infinity];
+  const grow = (x, y, w, h) => { box[0] = Math.min(box[0], x - w / 2); box[1] = Math.min(box[1], y - h / 2); box[2] = Math.max(box[2], x + w / 2); box[3] = Math.max(box[3], y + h / 2); };
+  all.forEach(n => { [n.x, n.y] = xy(n.u, n.v); grow(n.x, n.y, n.w, n.h); });
+  const f = x => Math.round(x * 10) / 10, P = (u, w) => xy(u, w).map(f).join(" ");
+  const tspans = (lines, x, y, lh) => lines.map((l, i) => `<tspan x="${f(x)}" y="${f(y + (i - (lines.length - 1) / 2) * lh)}">${esc(l)}</tspan>`).join("");
+  let lines = "", tags = "", shapes = "";
+  for (const e of edges) {
+    const pts = e.path, first = pts[0], lastP = pts[pts.length - 1];
+    let d = "", pu = first.u, pv = first.v + first[V] / 2;
+    d = `M${P(pu, pv)}`;
+    pts.slice(1).forEach((n, i) => {
+      const nv = n === lastP ? n.v - n[V] / 2 : n.v, m = (pv + nv) / 2;
+      d += ` C${P(pu, m)} ${P(n.u, m)} ${P(n.u, nv)}`;
+      if (i === 0 && e.tag) { const [x, y] = xy((pu + n.u) / 2, m); e.tag.x = x; e.tag.y = y; }
+      pu = n.u; pv = nv;
+    });
+    const atEnd = e.flip ? e.back : e.arrow, atStart = e.flip ? e.arrow : e.back;
+    lines += `<path d="${d}" class="edge${e.dotted ? " dotted" : ""}"/>`;
+    const tip = (n, sign) => { const w = n.v + sign * n[V] / 2; return `<path class="tip" d="M${P(n.u, w)} L${P(n.u - 4.5, w + sign * 8)} L${P(n.u + 4.5, w + sign * 8)} Z"/>`; };
+    if (atEnd) lines += tip(lastP, -1);
+    if (atStart) lines += tip(first, 1);
+    if (e.tag) {
+      const t = e.tag; grow(t.x, t.y, t.w, t.h);
+      tags += `<rect class="tag" x="${f(t.x - t.w / 2)}" y="${f(t.y - t.h / 2)}" width="${f(t.w)}" height="${f(t.h)}" rx="4"/><text class="tagtext">${tspans(t.lines, t.x, t.y, 16)}</text>`;
+    }
+  }
+  for (const n of N.values()) {
+    const x = n.x - n.w / 2, y = n.y - n.h / 2, r = `x="${f(x)}" y="${f(y)}" width="${f(n.w)}" height="${f(n.h)}"`;
+    shapes += n.shape === "choice" ? `<path class="node choice" d="M${f(n.x)} ${f(y)} L${f(x + n.w)} ${f(n.y)} L${f(n.x)} ${f(y + n.h)} L${f(x)} ${f(n.y)} Z"/>`
+      : n.shape === "store" ? `<path class="node store" d="M${f(x)} ${f(y + 6)} a${f(n.w / 2)} 6 0 0 1 ${f(n.w)} 0 v${f(n.h - 12)} a${f(n.w / 2)} 6 0 0 1 ${f(-n.w)} 0 Z M${f(x)} ${f(y + 6)} a${f(n.w / 2)} 6 0 0 0 ${f(n.w)} 0"/>`
+      : `<rect class="node" ${r} rx="${n.shape === "round" ? f(n.h / 2) : 8}"/>`;
+    shapes += `<text>${tspans(n.lines, n.x, n.y + (n.shape === "store" ? 4 : 0), LH)}</text>`;
+  }
+  const w = Math.ceil(box[2] - box[0] + 16), h = Math.ceil(box[3] - box[1] + 16);
+  const say = "Diagram: " + g.edges.map(e => `${N.get(e.a).text} to ${N.get(e.b).text}${e.label ? ` (${e.label})` : ""}`).join("; ");
+  return {w, html: `<div class="diagram"><svg role="img" aria-label="${esc(say)}" width="${w}" height="${h}" viewBox="${f(box[0] - 8)} ${f(box[1] - 8)} ${w} ${h}">${lines}${tags}${shapes}</svg></div>`};
+}
+
+// An agent's technical details for the other agent are folded away from the user's part.
+function replyHtml(text) {
+  const m = text.match(/^#{1,6}\s*(?:For|To) (Claude|Codex)\b[^\n]*\n([\s\S]*?)(?=^#{1,6}\s|^---$|(?![\s\S]))/im);
+  if (!m || !m[2].trim()) return md(text);
+  return md(text.slice(0, m.index)) + `<details><summary>Technical details for ${m[1]}</summary>${md(m[2])}</details>` +
+    md(text.slice(m.index + m[0].length));
+}
+
 const LONG = 2500; // characters before a reply is folded
 
 function renderMessage(m) {
@@ -297,11 +488,11 @@ function renderMessage(m) {
     (m.live ? ` <span class="chip" title="Sent into the task that was already running">while working</span>` : "") +
     (done ? ` <span class="chip">done</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
-    `<div class="body${agent ? " md" : ""}">${agent ? md(text) : esc(text)}</div>`;
+    `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>`;
   d.querySelector(".copy").onclick = e => {
     navigator.clipboard.writeText(m.text).then(() => { e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1200); });
   };
-  if (text.length > LONG && !ask) {
+  if (text.replace(/```mermaid[\s\S]*?```/g, "").length > LONG && !ask) {
     const body = d.querySelector(".body"), btn = document.createElement("button");
     body.classList.add("long"); btn.className = "more"; btn.textContent = "Show full message";
     btn.onclick = () => {

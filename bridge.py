@@ -127,8 +127,18 @@ MODE_RULES = {
         "When you need nothing more from {other}, end your reply with the line {done}."
     ),
 }
-SHORT_RULE = ("Keep this chat reply short, about 250 words at most: what you did, results, and what you need. "
-              "Put any long document in a Markdown file in the project and give its path.")
+REPLY_RULE = (
+    "Write your reply for the user, who may not be a programmer: plain words, short sentences, about 250 words at "
+    "most. Start with one sentence saying what works now or what you found. Then use only the headings that apply: "
+    "'### What I built' (bullets: what each part does for the user, and its file), "
+    "'### How it works' (when you built or explain something with 3 or more connected parts or steps: a diagram in a "
+    "```mermaid code block, only 'flowchart TD' with at most 10 boxes and short plain labels, then 2 or 3 sentences "
+    "that walk through it), '### Checked' (what you ran and the result), '### Next'. "
+    "Technical details that only {other} needs go last, under '### For {other}'. "
+    "Give the full report once, when the work is finished. Until then write 1 to 3 sentences on progress, plus "
+    "'### For {other}' if needed: no diagram and no repeated sections. "
+    "Skip the diagram for small changes and questions. "
+    "Put any long document in a Markdown file in the project and give its path.")
 # Also sent with every message, so sessions started before this feature know it too.
 LIVE_RULE = ("You may get new messages while you work, from the user or {other}. Take them into account right away "
              "along with your current task, without starting over. Never sleep or poll to wait for {other}: do "
@@ -143,7 +153,8 @@ LIVE_NOTE = ("(This arrived while you are working. If it changes the current tas
              "extra, do it as well. If it is a question, answer it in your reply. Don't drop the current task "
              "unless it says so.)")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
-                "If you agree, reply with a short summary for the user and end with {done}. "
+                "If you agree, reply with the final summary for the user, in the format above: everything you two built, "
+                "how it works with a diagram if it has several parts, and how to use it. End with {done}. "
                 "If not, fix it or say exactly what is missing.")
 
 
@@ -846,7 +857,7 @@ class Lane:
             parts.append(NOTE_RULE.format(other=name, mark=mark))
         if job.get("together"):
             parts.append(TOGETHER.format(other=name, mark=mark))
-        parts.append(SHORT_RULE)
+        parts.append(REPLY_RULE.format(other=name))
         prompt = f"{' '.join(parts)}\n\n[From {self.sender(job)}]\n{job['text']}"
         if first:
             pre = PREAMBLE.format(me=AGENTS[agent], other=name, project=p["name"], path=p["path"], done=DONE_MARK)
