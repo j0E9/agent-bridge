@@ -69,6 +69,7 @@ class Service(BaseHTTPRequestHandler):
 
 SERVER = ThreadingHTTPServer(("127.0.0.1", 0), Service)
 SERVER.daemon_threads = True
+SERVER.handle_error = lambda *a: None  # a cut-off connection is part of the tests
 threading.Thread(target=SERVER.serve_forever, daemon=True).start()
 URL = f"http://127.0.0.1:{SERVER.server_address[1]}"
 
@@ -185,6 +186,16 @@ class PlainModel(Base):
         p = self.wait(w)
         self.assertLess(time.time() - t, 3)
         self.assertEqual(p["messages"][-1]["text"], "M stopped.")
+
+    def test_a_stuck_model_is_cut_off(self):
+        a = add("M")
+        w = self.project(a)
+        ANSWERS[:] = [{"content": "Good start. " + "I will do it now. " * 400}]
+        self.say(w, a, "go")
+        text = self.wait(w)["messages"][-1]["text"]
+        self.assertLess(len(text), 400)
+        self.assertIn("kept repeating", text)
+        self.assertEqual(llm.repeating("| --- | --- |\n" + "-" * 200 + "a normal text, with words. " * 3), 0)
 
     def test_stop_kills_a_command(self):
         a = add("M", access="full")
@@ -328,6 +339,50 @@ class Team(Base):
         self.assertEqual([(m["from"], m["to"], m["kind"]) for m in p["messages"]][1:3],
                          [(x, y, "message"), (y, "user", "question")])
         self.assertIn("Answer it or do what is needed", SEEN[-1][2]["messages"][-1]["content"])
+
+    def test_hands_over_to_several(self):
+        x, y, z = add("Ann"), add("Bob"), add("Cy")
+        w = self.project(x, y, z)
+        ANSWERS[:] = [{"content": "Plan.\n[TO CY] look\n[TO BOB] check"}, {"content": "a [DONE]"}, {"content": "b [DONE]"}]
+        self.say(w, x, "go", relay=True, mode="discuss")
+        p = self.wait(w)
+        self.assertEqual(p["messages"][1]["to"], [z, y])
+        self.assertEqual({m["from"] for m in p["messages"][2:]}, {y, z})
+
+    def test_the_team_decides(self):
+        x, y, z = add("Tiny", "ollama"), add("Bob"), add("Cy")
+        w = self.project(x, y, z)
+        ANSWERS[:] = [{"content": "[TO CY] draw the logo", "calls": [("list_files", {})]}, {"content": "My part is done. [DONE]"},
+                      {"content": "Logo drawn. [DONE]"}] + [{"content": "ok [DONE]"}] * 4
+        self.assertEqual(self.say(w, "team", "make a shop", relay=True, mode="research"), {y: "started"})  # not the small one
+        p = self.wait(w)
+        self.assertIn("decide with the team", SEEN[0][2]["messages"][0]["content"])
+        self.assertIn((y, z, "note"), [(m["from"], m["to"], m["kind"]) for m in p["messages"]])
+        cy = next(s[2]["messages"][-1]["content"] for s in SEEN if s[2] and "You are Cy," in str(s[2].get("messages", "")))
+        self.assertIn("make a shop", cy)  # hears what the user asked for
+        self.assertIn("draw the logo", cy)
+
+    def test_only_the_mentioned_take_part(self):
+        x, y, z = add("Ann"), add("Bob"), add("Cy")
+        w = self.project(x, y, z)
+        b.add_message(w.pid, x, z, "the sky is green")
+        ANSWERS[:] = [{"content": "Just me."}]
+        self.assertEqual(self.say(w, [y], "@Bob hi", relay=True), {y: "started"})
+        self.assertEqual([m["from"] for m in self.wait(w)["messages"]], [x, "user", y])
+        self.assertIn("sky is green", SEEN[-1][2]["messages"][-1]["content"])
+        self.assertIn("asked only you", SEEN[-1][2]["messages"][0]["content"])
+        ANSWERS[:] = [{"content": "a"}] * 20
+        self.say(w, [x, z], "@Ann @Cy talk", relay=True, hops=4)
+        self.assertEqual({m["from"] for m in self.wait(w)["messages"][3:]}, {"user", x, z, "bridge"})
+
+    def test_new_folder(self):
+        b.CONFIG["projects_folder"] = str(self.dir)
+        try:
+            self.assertEqual([Path(b.new_folder(n)).name for n in ("Water: app?", "Water app", "../../etc", "nul", "...")],
+                             ["Water app", "Water app 2", "etc", "Project nul", "New project"])
+            self.assertEqual(len(list(self.dir.iterdir())), 5)
+        finally:
+            b.CONFIG["projects_folder"] = ""
 
     def test_everyone_at_once(self):
         ids = [add(n) for n in ("Ann", "Bob", "Cy", "Di", "Ed")]

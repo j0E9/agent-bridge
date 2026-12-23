@@ -8,9 +8,10 @@ A small app on your own computer where a **team of AIs** work together, with one
 - With **auto-relay** on, each reply goes straight to the next AI in the team. Codex proposes a change, Claude reviews it, Codex answers, and so on.
 - Pick a **mode** for each message:
   - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
+  - **Research or develop an idea**: they look things up on the web, question each other, improve the idea and write the result, with its sources, in a file in the project. Another AI checks it before they stop. Claude and Codex can search the web; models you add can't, so they give their view and leave the facts to the others.
   - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
-- The relay also stops when the **max hops** limit is reached (20 in Build, 6 in Discuss; notes between them count too) or when you press **Stop**.
+- The relay also stops when the **max hops** limit is reached (20 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
 It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). It needs only Python; phone access needs two small packages if you run from source.
@@ -72,15 +73,26 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 ## 3. Use it
 
-1. Under **Add a project**, give it a name and paste the project's folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
-2. Pick **Send to: Codex** (or Claude), write or paste your message, and press **Enter** to send (Shift+Enter starts a new line).
-3. Watch them talk. Each message shows who sent it and to whom.
+**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. The app makes a folder for it in `Agent Bridge` in your home folder, and the team starts.
 
-**All at once:** pick **Send to: Both at once** (or **Everyone at once**) to start them together. They first agree who takes which part, then work in parallel and send each other short notes along the way.
+**Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
+
+Then write messages in the chat and press **Enter** to send (Shift+Enter starts a new line). Each message shows who sent it and to whom.
+
+**Who is a message for?** Type `@` and pick a name, or click a name below the message box:
+
+| You write | Who works on it |
+|---|---|
+| No name | The team. One AI reads it first and decides with the others who does what |
+| `@Claude ...` | Only Claude |
+| `@Claude @Qwen ...` | Only those two, together |
+| `@everyone ...` | All of them, starting at the same time |
+
+If an AI asked you a question, a message without a name answers it. The line next to the names always shows where your message will go.
 
 **Messages while they work:** just send. If the AI is busy, your message goes into its current task and it takes it into account at its next step; it doesn't start over. An AI that is free starts right away. **Stop** in an AI's panel stops only that one.
 
-**Example:** send to Codex: *"Propose your UI change and explain it to Claude."* Codex replies, the app passes the reply to Claude for review, and Claude's answer goes back to Codex.
+**Example:** *"@Codex @Claude Codex proposes a new start page, Claude reviews it."* Codex replies, the app passes the reply to Claude, and Claude's answer goes back to Codex.
 
 ### Build your team
 
@@ -124,7 +136,7 @@ The Android app shows the same chat on your phone: read what the AIs are doing, 
 - **Replies are written for you, not for programmers.** They start with the result, then say what was built, how it works and what was checked. Details meant for the other AI are folded away, and long reports go in a Markdown file in the project.
 - **Diagrams:** when something has several parts, the AI adds a flowchart (`mermaid` syntax) and the app draws it. Anything the app can't draw is shown as text.
 - **Every hop uses your Claude, Codex or cloud usage.** Local models are free. Lower the hop limit if you want to keep usage down.
-- **All AIs can work at the same time in one project.** Local models share your computer's memory, so several large ones may be slow. They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and send to one AI at a time if you want strict turns.
+- **All AIs can work at the same time in one project.** Local models share your computer's memory, so several large ones may be slow. They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and mention one AI at a time if you want strict turns.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
 - **The app only listens on your own computer** (127.0.0.1) unless you turn on phone access. Then only phones you connected can use it.
 
@@ -143,6 +155,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
 | `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
+| `projects_folder` | `""` | Where **Start something new** makes its folders; empty means `Agent Bridge` in your home folder |
 | `ais` | `{}` | The AIs you added. Change them in the app |
 | `phone_access` | `false` | Whether phone access is on. The app changes this for you |
 | `phone_port` | `8766` | Port for phones |

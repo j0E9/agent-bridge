@@ -179,7 +179,8 @@ def call_model(spec, key, messages, tools, context, timeout, holder, on_part):
     if tools:
         body["tools"] = tools
     if native:
-        body["options"] = {"num_ctx": context}
+        # Without num_predict a small model that gets stuck would write forever.
+        body["options"] = {"num_ctx": context, "num_predict": max(1024, min(8192, context // 4))}
     url = spec["url"] + ("/api/chat" if native else "/chat/completions")
     for attempt in range(4):
         try:
@@ -196,7 +197,7 @@ def call_model(spec, key, messages, tools, context, timeout, holder, on_part):
                 time.sleep(0.1)
     out = {"role": "assistant", "content": ""}
     calls = []
-    ended = False
+    ended = cut = False
     try:
         streaming = native or "json" not in (r.getheader("Content-Type") or "")
         for part in (stream(r) if streaming else [json.loads(r.read().decode("utf-8"))]):
@@ -209,10 +210,12 @@ def call_model(spec, key, messages, tools, context, timeout, holder, on_part):
             if native:
                 delta = part.get("message") or {}
                 ended = ended or bool(part.get("done"))
+                cut = cut or part.get("done_reason") == "length"
             else:
                 choice = (part.get("choices") or [{}])[0]
                 delta = choice.get("delta") or choice.get("message") or {}
                 ended = ended or bool(choice.get("finish_reason")) or not streaming
+                cut = cut or choice.get("finish_reason") == "length"
             thought = delta.get("reasoning_content") or delta.get("reasoning") or delta.get("thinking")
             if thought:
                 on_part("thinking")
@@ -220,7 +223,11 @@ def call_model(spec, key, messages, tools, context, timeout, holder, on_part):
                     out["reasoning_content"] = out.get("reasoning_content", "") + delta["reasoning_content"]
             if isinstance(delta.get("content"), str) and delta["content"]:
                 on_part("writing its reply")
+                before = len(out["content"]) // 200
                 out["content"] += delta["content"]
+                if len(out["content"]) // 200 > before and repeating(out["content"]):
+                    ended = cut = True
+                    break
             for c in delta.get("tool_calls") or []:
                 add_call(calls, c)
     except (OSError, ValueError, http.client.HTTPException) as e:
@@ -231,6 +238,11 @@ def call_model(spec, key, messages, tools, context, timeout, holder, on_part):
         raise ServiceError("Stopped.")
     if not ended:
         raise ServiceError("The connection was lost in the middle of the reply.")
+    n = repeating(out["content"])
+    if n:
+        out["content"] = out["content"].rstrip()[:-5 * n]
+    if cut and not calls:
+        out["content"] += "\n\n(Agent Bridge cut this reply off: it was too long or kept repeating itself.)"
     out["content"] = re.sub(r"^\s*<think>.*?</think>\s*", "", out["content"], flags=re.S)
     if not calls and tools:
         calls = written_calls(out["content"], {t["function"]["name"] for t in tools})
@@ -239,6 +251,12 @@ def call_model(spec, key, messages, tools, context, timeout, holder, on_part):
     if calls:
         out["tool_calls"] = calls
     return out
+
+
+def repeating(text):
+    """The length of the piece that a stuck model writes again and again at the end, or 0."""
+    t = text.rstrip()[-3000:]
+    return next((n for n in range(8, len(t) // 6 + 1) if t.endswith(t[-n:] * 6) and len(set(t[-n:])) > 3), 0)
 
 
 def stream(r):
