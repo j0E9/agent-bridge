@@ -215,9 +215,10 @@
   <label class="cli">What should they do? <select id="newMode">
     <option value="research">Research it or develop the idea</option><option value="build">Build it</option></select></label>
   <label class="cli">Name <input id="newName" maxlength="50" placeholder="automatic"></label>
+  <label class="cli">Folder <input id="newFolder" required spellcheck="false" autocomplete="off"></label>
+  <div class="cli" id="newWhere">The app makes a new folder for this project inside it.</div>
   <div class="cli">Who takes part</div>
   <div id="newTeam" class="team"></div>
-  <div class="cli" id="newWhere"></div>
   <div class="cli"><b class="no" id="newErr"></b></div>
   <div class="row"><button class="primary" type="submit" id="newGo">Start</button><button type="button" id="newCancel">Cancel</button></div>
 </form></dialog>
@@ -869,7 +870,7 @@ async function startNew() {
   closeMenu();
   await loadProjects();
   $("newErr").textContent = "";
-  $("newWhere").textContent = `Files go in a new folder in ${newFolders}`;
+  $("newFolder").value = newFolders;
   drawChoice($("newTeam"), ais.filter(a => !a.removed).map(a => a.id));
   $("newBox").showModal(); $("newText").focus();
 }
@@ -887,7 +888,7 @@ $("newForm").onsubmit = async e => {
   }
   $("newGo").disabled = true;
   try {
-    const p = await api("/api/projects", {new: true, name, team: who});
+    const p = await api("/api/projects", {new: true, name, team: who, folder: $("newFolder").value});
     await api(`/api/projects/${p.id}/send`, {to: "team", text, relay: true, max_hops: HOPS[mode], mode});
     $("newText").value = $("newName").value = ""; $("newBox").close(); $("relay").checked = true;
     open(p.id);

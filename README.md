@@ -73,7 +73,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 ## 3. Use it
 
-**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. The app makes a folder for it in `Agent Bridge` in your home folder, and the team starts.
+**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
 
 **Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
 
@@ -176,7 +176,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
 | `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
-| `projects_folder` | `""` | Where **Start something new** makes its folders; empty means `Agent Bridge` in your home folder |
+| `projects_folder` | `""` | Where **Start something new** makes its folders. The app saves your last choice here; empty means `Agent Bridge` in your home folder |
 | `ais` | `{}` | The AIs you added. Change them in the app |
 | `phone_access` | `false` | Whether phone access is on. The app changes this for you |
 | `phone_port` | `8766` | Port for phones |

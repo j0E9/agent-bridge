@@ -356,13 +356,28 @@ def projects_folder():
     return Path(CONFIG.get("projects_folder") or Path.home() / "Agent Bridge").expanduser()
 
 
-def new_folder(name):
+def choose_folder(text):
+    """The folder the user typed for new projects. Only the default one may not exist yet."""
+    raw = str(text).strip().strip('"').strip("'").strip()
+    if not raw:
+        return projects_folder()
+    folder = Path(raw).expanduser()
+    if not folder.is_absolute():
+        raise ValueError(f"Give the full folder path, for example {Path.home() / 'Projects'}")
+    folder = Path(os.path.abspath(folder))
+    if folder != projects_folder() and not folder.is_dir():
+        raise ValueError(f"This folder doesn't exist: {folder}")
+    return folder
+
+
+def new_folder(name, inside=None):
     """Make a new, empty folder for a project and return its path."""
+    inside = inside or projects_folder()
     base = " ".join(re.sub(r"[^\w .-]", " ", name).split())[:50].strip(" .-") or "New project"
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", base):  # Windows keeps these names for itself
         base = "Project " + base
     for n in range(1, 1000):
-        folder = projects_folder() / (base if n == 1 else f"{base} {n}")
+        folder = inside / (base if n == 1 else f"{base} {n}")
         try:
             folder.mkdir(parents=True)
             return str(folder)
@@ -1524,14 +1539,19 @@ class Handler(BaseHTTPRequestHandler):
             # Windows "Copy as path" wraps the path in quotes; drop them.
             raw = (data.get("path") or "").strip().strip('"').strip("'").strip()
             path = os.path.abspath(os.path.expanduser(raw))
-            if data.get("new") and name:  # start from an idea: make a folder for it
-                try:
-                    path = new_folder(name)
-                except OSError as e:
-                    return self.send_json({"error": f"Couldn't make a folder: {e}"}, 400)
             team = data.get("team")
             if team is not None and (not isinstance(team, list) or not team or any(a not in AGENTS for a in team)):
                 return self.send_json({"error": "Pick at least one AI."}, 400)
+            if data.get("new") and name:  # start from an idea: make a folder for it
+                try:
+                    inside = choose_folder(data.get("folder") or "")
+                    path = new_folder(name, inside)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                except OSError as e:
+                    return self.send_json({"error": f"Couldn't make a folder: {e}"}, 400)
+                if inside != projects_folder():
+                    save_config({"projects_folder": str(inside)})  # offered again next time
             if not name or not os.path.isdir(path):
                 return self.send_json({"error": "Give a name and a folder that exists (no quotes needed)."}, 400)
             p = {"id": uuid.uuid4().hex[:12], "name": name, "path": path,

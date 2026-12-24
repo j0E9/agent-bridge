@@ -1,5 +1,6 @@
 """Tests for teams of any size and for plain models, against a pretend model service.
 Run: python tests/test_team.py"""
+import http.client
 import json
 import os
 import sys
@@ -383,6 +384,37 @@ class Team(Base):
             self.assertEqual(len(list(self.dir.iterdir())), 5)
         finally:
             b.CONFIG["projects_folder"] = ""
+
+    def test_choose_where_new_projects_go(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), b.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def new(folder, **more):
+            c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+            c.request("POST", "/api/projects", json.dumps({"new": True, "name": "Idea", "folder": folder, **more}))
+            r = c.getresponse()
+            answer = json.loads(r.read())
+            c.close()
+            return r.status, answer
+
+        first, second = self.dir / "first", self.dir / "second"  # the default is made when needed
+        second.mkdir()
+        b.CONFIG["projects_folder"] = str(first)
+        try:
+            self.assertEqual(new("")[1]["path"], str(first / "Idea"))
+            for bad in ("second", str(self.dir / "typo")):
+                status, answer = new(bad)
+                self.assertEqual(status, 400, answer)
+            self.assertEqual(new(str(second), team=["nobody"])[0], 400)
+            self.assertEqual((list(second.iterdir()), (self.dir / "typo").exists()), ([], False))
+            self.assertEqual(b.CONFIG["projects_folder"], str(first))
+            self.assertEqual(new(f'"{second}"')[1]["path"], str(second / "Idea"))  # "Copy as path" adds quotes
+            self.assertEqual(json.loads(b.CONFIG_FILE.read_text(encoding="utf-8"))["projects_folder"], str(second))
+            self.assertEqual(new("")[1]["path"], str(second / "Idea 2"))  # remembered
+        finally:
+            b.save_config({"projects_folder": ""})
+            server.shutdown()
+            server.server_close()
 
     def test_everyone_at_once(self):
         ids = [add(n) for n in ("Ann", "Bob", "Cy", "Di", "Ed")]
