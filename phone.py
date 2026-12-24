@@ -20,6 +20,9 @@ import time
 import uuid
 from urllib.parse import quote
 
+import anywhere
+import llm
+
 CODE_CHARS = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no I, O, 0, 1: easy to misread
 CODE_LENGTH = 12                                 # 60 bits, valid once and for a short time
 CODE_SECONDS = 600
@@ -84,11 +87,12 @@ def make_certificate(cert_file, key_file):
 
 
 class PhoneAccess:
-    def __init__(self, home, server_class, host, port):
+    def __init__(self, home, server_class, host, port, relay=""):
         self.dir = home / "phone"
         self.server_class, self.host, self.port = server_class, host, port
         self.lock = threading.RLock()
         self.server = None
+        self.relay, self.tunnel = relay, None  # see anywhere.py
         self.error = ""
         self.fingerprint = ""
         self.code, self.code_until = "", 0
@@ -124,14 +128,42 @@ class PhoneAccess:
                 return self.error
             self.error = ""
             threading.Thread(target=self.server.serve_forever, daemon=True).start()
+            self.open_tunnel()
             return ""
 
     def stop(self):
         with self.lock:
             server, self.server, self.code = self.server, None, ""
+            self.close_tunnel()
         if server:
             server.shutdown()
             server.server_close()
+
+    # ---- use from anywhere
+    def open_tunnel(self):
+        with self.lock:
+            self.close_tunnel()
+            if not self.relay or not self.server:
+                return
+            try:
+                address = anywhere.clean_address(self.relay)
+                key = anywhere.load_key(self.dir / "relay.key")
+            except (OSError, ValueError) as e:
+                self.error = str(e)
+                return
+            host = "127.0.0.1" if self.host in ("", "0.0.0.0") else self.host
+            self.tunnel = anywhere.Tunnel(address, key, (host, self.server.server_address[1]), llm.tls_context)
+            self.tunnel.start()
+
+    def close_tunnel(self):
+        tunnel, self.tunnel = self.tunnel, None
+        if tunnel:
+            tunnel.stop()
+
+    def set_relay(self, address):
+        with self.lock:
+            self.relay, self.error = address, ""
+            self.open_tunnel()
 
     def serves(self, server):
         """False for a connection left open from before phone access was turned off."""
@@ -181,12 +213,15 @@ class PhoneAccess:
 
     def addresses(self):
         hosts = local_addresses() if self.host in ("", "0.0.0.0") else [self.host]
-        return [f"{h}:{self.port}" for h in hosts]
+        tunnel = self.tunnel
+        return [f"{h}:{self.port}" for h in hosts] + ([tunnel.phone_address] if tunnel else [])
 
     def status(self):
         with self.lock:
             on = self.server is not None
             s = {"on": on, "error": self.error, "addresses": self.addresses() if on else [],
+                 "relay": {"address": self.relay, "connected": bool(self.tunnel and self.tunnel.connected),
+                           "error": self.tunnel.error if self.tunnel else ""},
                  "phones": [{"id": i, "name": p["name"], "added": p["added"]} for i, p in self.phones.items()]}
             left = int(self.code_until - time.time())
             if on and self.code and left > 0:
