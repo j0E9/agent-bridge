@@ -78,6 +78,12 @@
   .more { margin-top:6px; padding:3px 10px; font-size:12px; }
   .meta { display:flex; gap:6px; align-items:center; }
   .meta .chip { font-size:11px; padding:0 7px; border-radius:10px; border:1px solid var(--line); }
+  .msg.final { border:2px solid #2e9d4d; border-left-width:6px; padding-top:0; }
+  .finalhead { display:flex; align-items:center; gap:10px; margin:0 -14px 10px; padding:8px 14px; background:rgba(46,157,77,.14); font-weight:600; font-size:15px; }
+  .finalhead button { margin-left:auto; padding:4px 12px; font-size:13px; } .msg.final .meta .copy { display:none; }
+  .talk { max-width:900px; margin:0 auto 14px; } .talk > summary { cursor:pointer; color:var(--muted); font-size:13px; padding:6px 2px; }
+  .state { max-width:900px; margin:0 auto 14px; color:var(--muted); font-size:13px; } #working .state { grid-column:1/-1; margin:0; }
+  #unfinished { padding:10px 14px; border:1px solid #e0a800; border-radius:8px; color:var(--text); }
   .meta .copy { margin-left:auto; padding:1px 8px; font-size:11px; }
   .msg.question { box-shadow:0 0 0 2px #e0a800 inset; }
   #working { max-width:900px; margin:0 auto 14px; display:grid; grid-template-columns:repeat(auto-fit,minmax(300px,1fr)); gap:12px; }
@@ -316,6 +322,8 @@ function inline(s) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
   s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  // A link to a file on the computer can't be opened from here: show its name.
+  s = s.replace(/\[([^\]\n]+)\]\((?![a-z][a-z0-9+.-]+:)[^()\n]*\.\w+(?:[:#][\w-]+)?\)/gi, (_, name) => name.includes("\u0000") ? name : (codes.push(name), `\u0000${codes.length - 1}\u0000`));
   s = s.replace(/\*\*(\S(?:[^*]*?\S)?)\*\*/g, "<strong>$1</strong>").replace(/__(\S(?:[^_]*?\S)?)__/g, "<strong>$1</strong>");
   s = s.replace(/(^|[^*\w])\*(\S(?:[^*\n]*?\S)?)\*(?![*\w])/g, "$1<em>$2</em>");
   s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
@@ -599,12 +607,19 @@ async function copy(text) {
     if (!ok) throw new Error("Couldn't copy.");
   }
 }
+const plainText = m => m.text.replace(/\s*\[DONE\]\s*$/, "").replace("[ASK USER]", "Question:");
+function copyButton(b, m) {
+  const label = b.textContent;
+  b.onclick = () => copy(plainText(m)).then(() => "Copied", () => "Couldn't copy: select the text instead")
+    .then(says => { b.textContent = says; setTimeout(() => b.textContent = label, 1800); });
+}
 
 function renderMessage(m) {
   const d = document.createElement("div");
   const agent = isAI(m.from);
   d.className = `msg ${agent ? "ai" : m.from} ${m.kind}`;
   if (agent) d.style.setProperty("--who", color(m.from));
+  d.dataset.n = m.n;
   if (m.from === "bridge") { d.innerHTML = `<div class="body">${esc(m.text)}</div>`; return d; }
   let text = m.text;
   const done = /\[DONE\]\s*$/.test(text);
@@ -615,12 +630,10 @@ function renderMessage(m) {
     (m.kind === "note" ? ` <span class="chip">note</span>` : "") +
     (m.live ? ` <span class="chip" title="Sent into the task that was already running">while working</span>` : "") +
     (m.changed ? ` <span class="chip" title="${esc(m.changed.join("\n") || "It changed nothing with its tools, whatever the text says")}">${m.changed.length ? `changed ${m.changed.length === 1 ? esc(m.changed[0].split("/").pop()) : m.changed.length + " files"}` : "no files changed"}</span>` : "") +
-    (done ? ` <span class="chip">done</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
+    (done && m.to !== "user" ? ` <span class="chip" title="A teammate checks it before it counts as final">asks for a check</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
     `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>`;
-  d.querySelector(".copy").onclick = e => {
-    copy(m.text).then(() => { e.target.textContent = "Copied"; setTimeout(() => e.target.textContent = "Copy", 1200); });
-  };
+  copyButton(d.querySelector(".copy"), m);
   if (text.replace(/```mermaid[\s\S]*?```/g, "").length > LONG && !ask) {
     const body = d.querySelector(".body"), btn = document.createElement("button");
     body.classList.add("long"); btn.className = "more"; btn.textContent = "Show full message";
@@ -633,6 +646,54 @@ function renderMessage(m) {
     d.appendChild(btn);
   }
   return d;
+}
+
+// Which messages of one round (from a message of the user to the next) are the final answer.
+function finalsOf(round, over) {
+  const marked = round.filter(m => m.final);
+  if (marked.length || !over) return marked;
+  const last = round.filter(m => isAI(m.from)).pop(); // chats from before the app marked it
+  return last && last.to === "user" && last.kind === "message" && /\[DONE\]\s*$/.test(last.text) ? [last] : [];
+}
+// Mark final answers, and fold away how the team got there. Returns a newly marked answer of the last round.
+function markAnswers(p, mayFold) {
+  const idle = p.status === "idle", rounds = [[]];
+  for (const m of p.messages) { if (m.from === "user") rounds.push([]); rounds[rounds.length - 1].push(m); }
+  const el = m => thread.querySelector(`.msg[data-n="${m.n}"]`);
+  let fresh = null, finals = [];
+  rounds.forEach((round, i) => {
+    finals = finalsOf(round, idle || i < rounds.length - 1);
+    fresh = null;
+    for (const m of finals) {
+      const d = el(m);
+      if (!d || d.classList.contains("final")) continue;
+      d.classList.add("final"); fresh = fresh || d;
+      const head = document.createElement("div");
+      head.className = "finalhead";
+      head.innerHTML = `<span>&#10003; ${finals.length > 1 ? `${esc(NAMES[m.from] || m.from)}'s answer` : "Final answer"}</span><button type="button">Copy answer</button>`;
+      copyButton(head.querySelector("button"), m);
+      d.prepend(head);
+      d.querySelector(".body").classList.remove("long"); // never hide part of the answer
+      const more = d.querySelector(".more"); if (more) more.remove();
+    }
+    if (!fresh || !mayFold) return;
+    const talk = round.slice(0, round.indexOf(finals[0])).filter(m => m.from !== "user").map(el).filter(Boolean);
+    if (talk.length < 2) return;
+    const box = document.createElement("details");
+    box.className = "talk"; box.innerHTML = `<summary>How they got there (${talk.length} messages)</summary>`;
+    fresh.before(box); box.append(...talk);
+  });
+  // Say so when the work ended without an answer.
+  const ended = rounds[rounds.length - 1].filter(m => isAI(m.from) || /^Error|stopped\.$|^Hop limit/.test(m.text)).pop();
+  let note = $("unfinished");
+  if (note) note.remove();
+  if (idle && !finals.length && ended && (ended.from === "bridge" || ended.to !== "user")) {
+    note = document.createElement("div");
+    note.id = "unfinished"; note.className = "state";
+    note.innerHTML = "<b>No final answer yet.</b> The work stopped before it was finished. Write <b>continue</b> to go on.";
+    thread.appendChild(note);
+  }
+  return fresh;
 }
 
 // Scrolling: follow the newest message only while the reader is at the bottom.
@@ -686,7 +747,12 @@ async function refresh() {
   }) || null;
   asked = waiting;
   hint();
+  const answer = markAnswers(p, opening || follow);
   drawWorking();
+  if (answer && follow && !opening) { // show it from its start
+    if (answer.offsetHeight > thread.clientHeight * 0.8) thread.scrollTop = answer.offsetTop - 12; else toBottom();
+    return;
+  }
   if (!first) return;
   if (!follow) { $("jump").hidden = false; return; }
   // A new reply taller than the view: show its start, so it reads from the top.
@@ -766,9 +832,12 @@ let working = [];
 function drawWorking() {
   let box = $("working");
   if (!working.length) { if (box) box.remove(); return; }
-  if (!box) { box = document.createElement("div"); box.id = "working"; }
+  if (!box) {
+    box = document.createElement("div"); box.id = "working";
+    box.innerHTML = `<div class="state">Still working on this. The final answer will be marked in green.</div>`;
+  }
   if (thread.lastChild !== box) thread.appendChild(box); // keep it last
-  for (const el of [...box.children]) if (!working.some(w => w.agent === el.dataset.agent)) el.remove();
+  for (const el of box.querySelectorAll(".lane")) if (!working.some(w => w.agent === el.dataset.agent)) el.remove();
   for (const w of working) {
     let el = box.querySelector(`[data-agent="${w.agent}"]`);
     if (!el) {
@@ -777,12 +846,13 @@ function drawWorking() {
       el.innerHTML = `<button title="Stop only ${esc(NAMES[w.agent])}">Stop</button><span class="who"><span class="dot"></span>` +
         `${esc(NAMES[w.agent])} is working</span><span class="clock"></span><ol></ol>`;
       el.querySelector("button").onclick = () => api(`/api/projects/${current}/stop`, {agent: w.agent}).then(refresh);
-      box.appendChild(el);
+      box.lastChild.before(el);
     }
     const secs = Math.max(0, Math.round(Date.now() / 1000 - w.offset - w.started));
     el.querySelector(".clock").textContent = secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
     const steps = w.activity.length ? w.activity : [{text: "starting up"}];
-    el.querySelector("ol").innerHTML = steps.map(s => `<li>${esc(s.text)}</li>`).join("");
+    const now = steps.map(s => `<li>${esc(s.text)}</li>`).join(""); // only when it changed, so its text can be selected
+    if (el.dataset.steps !== now) { el.dataset.steps = now; el.querySelector("ol").innerHTML = now; }
   }
   if (follow) toBottom();
 }

@@ -385,6 +385,31 @@ class Team(Base):
         finally:
             b.CONFIG["projects_folder"] = ""
 
+    def finals(self, w):
+        return [(m["from"], m["text"]) for m in self.wait(w)["messages"] if m.get("final")]
+
+    def test_marks_the_final_answer(self):
+        x, y = add("Ann"), add("Bob")
+        w = self.project(x, y)
+        ANSWERS[:] = [{"content": "Built it. [DONE]"}, {"content": "Checked, it works. [DONE]"}]
+        self.say(w, x, "build", relay=True)
+        self.assertEqual(self.finals(w), [(y, "Checked, it works. [DONE]")])  # not the one that still had to be checked
+        ANSWERS[:] = [{"content": "one"}, {"content": "two"}]
+        self.say(w, "all", "your view?", mode="discuss")
+        self.assertEqual(len(self.finals(w)), 3)  # each answered on its own
+
+    def test_no_final_answer_when_cut_short(self):
+        x, y = add("Ann"), add("Bob")
+        for answers, hops in (([{"content": "part one"}, {"content": "part two"}], 1),  # no messages left
+                              ([{"content": "Which color?\n[ASK USER] Red or blue?"}], 9)):
+            w = self.project(x, y)
+            ANSWERS[:] = answers
+            self.say(w, x, "build", relay=True, hops=hops)
+            self.assertEqual(self.finals(w), [], answers)
+            ANSWERS[:] = [{"content": "All good. [DONE]"}, {"content": "Yes. [DONE]"}]
+            self.say(w, x, "continue", relay=True)
+            self.assertEqual(self.finals(w), [(y, "Yes. [DONE]")])
+
     def test_choose_where_new_projects_go(self):
         server = ThreadingHTTPServer(("127.0.0.1", 0), b.Handler)
         threading.Thread(target=server.serve_forever, daemon=True).start()
