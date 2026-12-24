@@ -82,6 +82,11 @@
   .finalhead { display:flex; align-items:center; gap:10px; margin:0 -14px 10px; padding:8px 14px; background:rgba(46,157,77,.14); font-weight:600; font-size:15px; }
   .finalhead button { margin-left:auto; padding:4px 12px; font-size:13px; } .msg.final .meta .copy { display:none; }
   .talk { max-width:900px; margin:0 auto 14px; } .talk > summary { cursor:pointer; color:var(--muted); font-size:13px; padding:6px 2px; }
+  #pullsBox { width:min(640px,94vw); } #pullsList { max-height:60vh; overflow:auto; margin-bottom:12px; }
+  .pull { display:block; padding:10px 4px; border-bottom:1px solid var(--line); color:var(--text); text-decoration:none; overflow-wrap:anywhere; }
+  .pull:hover b { text-decoration:underline; } .pull div { display:flex; flex-wrap:wrap; gap:6px 10px; align-items:center; margin-top:5px; font-size:12px; color:var(--muted); }
+  .pull .tag { padding:1px 9px; border-radius:10px; border:1px solid var(--who,var(--line)); color:var(--who,var(--text)); }
+  .pull .st { padding:1px 9px; border-radius:10px; color:#fff; background:#6b6b66; } .pull .st.open { background:#2e7d32; } .pull .st.merged { background:#7a4fc4; } .pull .st.closed { background:#b3402f; }
   .state { max-width:900px; margin:0 auto 14px; color:var(--muted); font-size:13px; } #working .state { grid-column:1/-1; margin:0; }
   #unfinished { padding:10px 14px; border:1px solid #e0a800; border-radius:8px; color:var(--text); }
   .meta .copy { margin-left:auto; padding:1px 8px; font-size:11px; }
@@ -195,6 +200,7 @@
     <div><div class="title" id="hTitle"></div><div class="path" id="hPath"></div></div>
     <div id="sess"></div>
     <button id="teamBtn" title="Choose which AIs work on this project">Team</button>
+    <button id="pullsBtn" title="The project's pull requests on GitHub, and who created them">Pull requests</button>
   </header>
   <div id="threadWrap">
     <div id="thread"><div class="empty">What do you want to work on?<br><button class="primary" onclick="startNew()">Start something new</button></div></div>
@@ -228,6 +234,11 @@
   <div class="cli"><b class="no" id="newErr"></b></div>
   <div class="row"><button class="primary" type="submit" id="newGo">Start</button><button type="button" id="newCancel">Cancel</button></div>
 </form></dialog>
+<dialog id="pullsBox">
+  <h3>Pull requests</h3>
+  <div id="pullsList"></div>
+  <div class="row"><button type="button" id="pullsClose">Close</button></div>
+</dialog>
 <dialog id="teamBox"><form method="dialog">
   <h3>Team for this project</h3>
   <div class="cli">They take turns in this order. Every AI you add gets the project's messages, and can read its files.</div>
@@ -268,9 +279,9 @@ const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and 
 let current = null, shown = 0, asked = null, justOpened = false;
 const HOPS = {build: 20, research: 14, discuss: 6};
 
-async function api(path, body) {
+async function api(path, body, wait = 8000) {
   const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}
-    : onPhone ? {signal: AbortSignal.timeout(8000)} : {});
+    : onPhone ? {signal: AbortSignal.timeout(wait)} : {});
   if (r.status === 401) location.href = "agentbridge://reconnect"; // this phone was removed on the computer
   const j = await r.json();
   if (!r.ok) throw new Error(j.error || r.statusText);
@@ -965,6 +976,22 @@ $("newForm").onsubmit = async e => {
   } catch (err) { $("newErr").textContent = err.message; }
   $("newGo").disabled = false;
 };
+// The project's pull requests, each with who created it.
+$("pullsBtn").onclick = async () => {
+  const id = current, box = $("pullsList"), say = text => { box.innerHTML = `<div class="cli">${esc(text)}</div>`; };
+  say("Asking GitHub...");
+  $("pullsBox").showModal();
+  let j;
+  try { j = await api(`/api/projects/${id}/pulls`, null, 60000); } catch (e) { j = {pulls: [], why: e.message}; }
+  if (id !== current) return;
+  if (!j.pulls.length) return say(j.why || "No pull requests yet.");
+  box.innerHTML = j.pulls.filter(p => /^https:\/\//.test(p.url)).map(p => {
+    const by = p.by.ai ? NAMES[p.by.ai] || p.by.ai : p.by.you ? "you" : p.by.name;
+    return `<a class="pull" href="${esc(p.url)}" target="_blank" rel="noopener"><b>${esc(p.title)}</b><div><span class="st ${esc(p.state)}">${esc(p.state)}</span>` +
+      `<span class="tag"${p.by.ai ? ` style="--who:${color(p.by.ai)}"` : ""}>Created by ${esc(by)}</span><span>#${+p.number} &middot; ${new Date(p.created).toLocaleDateString()}</span></div></a>`;
+  }).join("");
+};
+$("pullsClose").onclick = () => $("pullsBox").close();
 $("teamBtn").onclick = async () => {
   await loadProjects();
   drawChoice($("teamList"), team);
