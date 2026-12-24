@@ -33,6 +33,7 @@ import anywhere
 import keys
 import llm
 import phone
+import pulls
 
 HOME = Path(os.environ.get("AGENT_BRIDGE_HOME", Path.home() / ".agent-bridge"))
 PROJECTS_DIR = HOME / "projects"
@@ -408,6 +409,19 @@ def update_project(pid, fn):
         return p
 
 
+def note_pull(pid, url, agent):
+    """Remember which AI opened this pull request."""
+    update_project(pid, lambda p: p.setdefault("pulls", {}).setdefault(url, agent))
+
+
+def noted_pulls():
+    """Who opened which pull request, from all projects: two can use the same folder."""
+    out = {}
+    for item in list_projects():
+        out.update((read_project(item["id"]) or {}).get("pulls") or {})
+    return out
+
+
 def add_message(pid, sender, to, text, kind="message", live=False, changed=None, first=None):
     msg = {"n": 0, "time": time.time(), "from": sender, "to": to, "text": text, "kind": kind}
     if live:
@@ -641,7 +655,10 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
             state["closed"] = True
             proc_holder["close"]()
 
+    watch = pulls.Watcher(proc_holder.get("pull") or (lambda url: None))
+
     def on_event(ev):
+        watch.event(ev)
         kind = ev.get("type")
         read = None
         if kind == "command_lifecycle" and ev.get("state") != "queued":
@@ -827,6 +844,8 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
                 for text, job in waiting:
                     send_steer(text, job)
 
+    watch = pulls.Watcher(proc_holder.get("pull") or (lambda url: None))
+
     def on_event(ev):
         method, params = ev.get("method"), ev.get("params") or {}
         if not method:
@@ -843,6 +862,8 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
         if method in ("item/started", "item/completed"):
             old = codex_event(method, params)
             item = old["item"]
+            if mine:
+                watch.event(old)
             if mine and method == "item/completed" and item["type"] == "agent_message":
                 st["text"] = item.get("text") or st["text"]
                 if item.get("phase") == "commentary":
@@ -897,7 +918,10 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
         else:
             cmd += [*new_args, "-"]
 
+        watch = pulls.Watcher(proc_holder.get("pull") or (lambda url: None))
+
         def on_event(ev):
+            watch.event(ev)
             what = codex_activity(ev)
             if what and progress:
                 progress(what)
@@ -968,7 +992,11 @@ def ask_llm(project, system, message, proc_holder, progress, agent, mode):
     run = None
     if access == "full" and auto_commands():
         def run(command):
-            return run_command(command, project["path"], proc_holder)
+            out = run_command(command, project["path"], proc_holder)
+            url = pulls.created(command, out)
+            if url and proc_holder.get("pull"):
+                proc_holder["pull"](url)
+            return out
     return llm.ask(spec, KEYS.get(agent, spec["url"]), project["path"], system, message,
                    chat_file(project["id"], agent, sid), proc_holder, progress or (lambda text: None),
                    write=access in ("edit", "full"), run=run, timeout=CONFIG["timeout_minutes"] * 60)
@@ -1140,7 +1168,8 @@ class Lane:
             if text:
                 self.say("user", text.replace(DONE_MARK, "").strip())
 
-        job["holder"].update(mode=job["mode"], notes=notes, interim=interim, late=self.put)
+        job["holder"].update(mode=job["mode"], notes=notes, interim=interim, late=self.put,
+                             pull=lambda url: note_pull(self.pid, url, agent))
         try:
             reply = run_agent(agent, p, system, message, job["holder"], self.progress, job["mode"])
             update_project(self.pid, lambda q: q.setdefault("seen", {}).update({agent: seen}))
@@ -1493,10 +1522,15 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/phone":
             self.send_json(PHONE.status())
         elif path.startswith("/api/projects/"):
-            pid = path.split("/")[3]
+            pid, *more = path.split("/")[3:]
             p = read_project(pid)
-            if p is None:
+            if p is None or more not in ([], ["pulls"]):
                 return self.send_json({"error": "not found"}, 404)
+            if more:
+                try:
+                    return self.send_json({"pulls": pulls.pull_requests(p["path"], noted_pulls())})
+                except ValueError as e:
+                    return self.send_json({"pulls": [], "why": str(e)})
             w = WORKERS.get(pid)
             p["team"] = team_of(p)
             p["status"] = w.status if w else "idle"
