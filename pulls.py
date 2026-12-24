@@ -64,6 +64,12 @@ def creator(pr, noted, me):
     body, branch = pr.get("body") or "", pr.get("headRefName") or ""
     if pr["url"] in noted:
         return {"ai": noted[pr["url"]]}
+    signed = re.search(r"(?im)^[ \t*_]*created by ([^\r\n]+?) with agent bridge[ \t*_]*\s*\Z", body)
+    if signed:
+        agent = signed[1].strip()
+        if agent.lower() in ("claude", "codex"):
+            return {"ai": agent.lower()}
+        return {"name": agent, "you": False}
     if re.search(r"(?i)(?:generated|created|made) (?:with|by) \[?claude\b", body) or branch.startswith("claude/"):
         return {"ai": "claude"}
     if re.search(r"(?i)(?:generated|created|made) (?:with|by) \[?(?:openai )?codex\b", body) or branch.startswith("codex/"):

@@ -50,6 +50,22 @@ class Pulls(unittest.TestCase):
             w.event(odd)
         self.assertEqual(len(found), 4)
 
+    def test_ais_are_told_how_to_open_one(self):
+        for agent, team in (("codex", ["claude", "codex"]), ("codex", ["codex"]), ("claude", ["claude", "codex"])):
+            b.write_project({"id": "rule", "name": "t", "path": str(b.HOME), "messages": [], "sessions": {}, "team": team})
+            lane = b.worker_for("rule").lane(agent)
+            self.assertIn(f"'Created by {b.AGENTS[agent]} with Agent Bridge'", lane.rules("build"))
+            self.assertNotIn("gh pr create", lane.rules("discuss"))
+
+    def test_signed_creator_beats_branch_guess(self):
+        for name, expected in (("Codex", {"ai": "codex"}), ("Qwen", {"name": "Qwen", "you": False})):
+            item = pr(1, f"Created by {name} with Agent Bridge", branch="claude/example")
+            self.assertEqual(pulls.creator(item, {}, "me"), expected)
+            self.assertEqual(pulls.creator(item, {URL + "1": "claude"}, "me"), {"ai": "claude"})
+
+    def test_review_respects_opt_out(self):
+        self.assertIn("skip pushing or pull requests", b.CONFIRM_DONE)
+
     def test_asks_again_when_gh_hangs(self):
         real, times = (pulls.subprocess.run, pulls.shutil.which), []
 
@@ -71,7 +87,8 @@ class Pulls(unittest.TestCase):
 
     def test_list_says_who_created_each(self):
         answers = [pr(1), pr(2, "Text\n\nGenerated with [Claude Code](https://claude.com/claude-code)"),
-                   pr(3, branch="codex/x", state="MERGED"), pr(4, login="ann", state="CLOSED"), pr(5, "Claude found this bug.", draft=True)]
+                   pr(3, branch="codex/x", state="MERGED"), pr(4, login="ann", state="CLOSED"), pr(5, "Claude found this bug.", draft=True),
+                   pr(6, "Text\n\nCreated by Codex with Agent Bridge\n"), pr(7, "Text\n\n_Created by Qwen 2 with Agent Bridge_")]
         p = {"id": "abc", "name": "t", "path": str(b.HOME), "messages": [], "sessions": {}}
         b.write_project(p)
         b.note_pull("abc", URL + "1", "codex")
@@ -90,8 +107,9 @@ class Pulls(unittest.TestCase):
             pulls.gh = lambda args, cwd: (True, "me\n" if args[0] == "api" else json.dumps(answers))
             got = get()["pulls"]
             self.assertEqual([x["by"] for x in got], [{"ai": "codex"}, {"ai": "claude"}, {"ai": "codex"},
-                                                      {"name": "ann", "you": False}, {"name": "me", "you": True}])
-            self.assertEqual([x["state"] for x in got], ["open", "open", "merged", "closed", "draft"])
+                                                      {"name": "ann", "you": False}, {"name": "me", "you": True},
+                                                      {"ai": "codex"}, {"name": "Qwen 2", "you": False}])
+            self.assertEqual([x["state"] for x in got], ["open", "open", "merged", "closed", "draft", "open", "open"])
             for error, says in (("fatal: not a git repository", "isn't on GitHub"), ("run: gh auth login", "signed in"), ("", "unknown")):
                 pulls.gh = lambda args, cwd: (False, error)
                 self.assertIn(says, get()["why"])

@@ -158,6 +158,15 @@ MODE_RULES = {
         "When you need nothing more from {other}, end your reply with the line {done}."
     ),
 }
+# Added in Build mode. The last line of the description tells pulls.py who opened it, also on another computer.
+PULL_RULE = (
+    " When code work is finished in a project that is on GitHub (`git remote -v` shows it), open a pull request for it, "
+    "also if the user didn't mention one; being told not to merge or deploy is no reason to skip it. Skip it only if the "
+    "user said no to pull requests or pushing. Work on your own branch, not on main. Commit only your own changes, never "
+    "secrets, push, and run `gh pr create` with a title and description in plain words, ending with the line 'Created by "
+    "{me} with Agent Bridge'. Each branch is opened by the one who made it, once: if it has an open pull request, just "
+    "push. If the sandbox blocks a step, ask for permission to run it. Give the user the link, or say why there is none. "
+    "Never merge unless the user asked for it.")
 REPLY_RULE = (
     "Write your reply for the user, who may not be a programmer: plain words, short sentences, about 250 words at "
     "most. Start with one sentence saying what works now or what you found. Then use only the headings that apply: "
@@ -195,7 +204,8 @@ CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: rea
                     "If not, fix it or say exactly what is missing.")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
                 "If you agree, reply with the final summary for the user, in the format above: everything the team built, "
-                "how it works with a diagram if it has several parts, and how to use it. End with {done}. "
+                "how it works with a diagram if it has several parts, how to use it, and the links of the pull requests. If the "
+                "project is on GitHub, follow the Build rules for missing pull requests. Respect requests to skip pushing or pull requests. End with {done}. "
                 "If not, fix it or say exactly what is missing.")
 
 
@@ -1102,10 +1112,11 @@ class Lane:
 
     def rules(self, mode, others=None):
         others = self.others() if others is None else others
+        pull = PULL_RULE if mode == "build" else ""
         if not others:
-            return (SOLO_RULES[mode] + SOLO_ASK).format(ask=ASK_MARK)
+            return (SOLO_RULES[mode] + SOLO_ASK + pull).format(ask=ASK_MARK, me=AGENTS[self.agent])
         other = AGENTS[others[0]] if len(others) == 1 else "your teammates"
-        return MODE_RULES[mode].format(other=other, done=DONE_MARK, ask=ASK_MARK)
+        return (MODE_RULES[mode] + pull).format(other=other, done=DONE_MARK, ask=ASK_MARK, me=AGENTS[self.agent])
 
     def progress(self, text):
         if self.activity and self.activity[-1]["text"] == text:
