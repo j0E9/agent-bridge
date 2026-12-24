@@ -8,6 +8,7 @@ Ollama is used through its own API, because only there the memory size can be se
 Everything else is used through the "OpenAI-compatible" API that nearly all services offer.
 Python standard library only (certifi is used if it is installed).
 """
+import base64
 import http.client
 import ipaddress
 import json
@@ -21,6 +22,8 @@ import time
 import uuid
 from pathlib import Path
 from urllib.parse import urlparse
+
+from attach import image_type
 
 # "context" is how many tokens of the conversation are sent to the model at most.
 SERVICES = {
@@ -41,6 +44,9 @@ NUDGE = ("(From Agent Bridge, not from the user) You used no tool, so you haven'
          "claiming any work you didn't do.")
 NUDGE_FAILED = ("(From Agent Bridge, not from the user) Your last change failed, so no file was changed. Fix the tool call and "
                 "make the change now. Code that is only in your reply isn't saved anywhere.")
+BLIND = "(You can't see the attached pictures. Say so, and ask a teammate who can see them to describe them.)"
+MAX_PICTURES = 6     # of the conversation, the newest ones; each is sent again with every call
+PICTURE_SIZE = 4500  # characters of text that take about as much room as a picture
 MAX_STEPS = 60       # model calls for one message
 CHARS_PER_TOKEN = 3  # a careful guess, so the real count stays under the limit
 SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv", ".gradle", ".idea", "dist", "build", "target"}
@@ -317,6 +323,8 @@ def to_ollama(m):
                              for c in m["tool_calls"]]
     if m.get("name"):
         out["tool_name"] = m["name"]
+    if m.get("images"):
+        out["images"] = [data for _, data in m["images"]]
     return out
 
 
@@ -329,7 +337,7 @@ def arguments(call):
 
 
 def ollama_model(url, model):
-    """(context length the model was made for, whether it can use tools); None where unknown."""
+    """(context length the model was made for, whether it can use tools, whether it can see); None where unknown."""
     try:
         j = read_json(send(url + "/api/show", None, {"model": model}))
     except ServiceError as e:
@@ -338,7 +346,8 @@ def ollama_model(url, model):
         raise
     size = next((v for k, v in (j.get("model_info") or {}).items() if k.endswith(".context_length")), None)
     caps = j.get("capabilities")
-    return size if isinstance(size, int) else None, ("tools" in caps) if isinstance(caps, list) else None
+    known = isinstance(caps, list)
+    return size if isinstance(size, int) else None, "tools" in caps if known else None, "vision" in caps if known else None
 
 
 # ---------------------------------------------------------------- tools
@@ -379,6 +388,7 @@ class Tools:
     """What the model may do in the project folder. Nothing outside it can be read or changed with the file tools."""
 
     def __init__(self, root, run=None, limit=20000):
+        self.extra = set()  # attached files: it may read them, though they are outside the project
         self.root, self.run, self.limit = Path(root).resolve(), run, limit
         self.seen = {}  # file -> its content when the model last saw or wrote all of it
         self.used, self.changed, self.failed = 0, [], False  # what was really done, whatever the model says about it
@@ -388,6 +398,8 @@ class Tools:
             p = (self.root / str(path or ".")).resolve()  # also follows links, so they can't lead outside
         except (OSError, ValueError):
             raise ToolError("That path isn't valid.")
+        if p in self.extra and not change:
+            return p
         if p != self.root and self.root not in p.parents or sys.platform == "win32" and ":" in p.name:
             raise ToolError("That is outside the project folder.")
         parts = [x.lower().rstrip(". ") for x in p.relative_to(self.root).parts]
@@ -552,7 +564,7 @@ def activity(call):
 # ---------------------------------------------------------------- memory
 
 def size(m):
-    return len(m.get("content") or "") + sum(len(c["function"]["arguments"]) + 60 for c in m.get("tool_calls") or []) + 20
+    return len(m.get("content") or "") + PICTURE_SIZE * len(m.get("images") or []) + sum(len(c["function"]["arguments"]) + 60 for c in m.get("tool_calls") or []) + 20
 
 
 def fit(messages, limit):
@@ -604,15 +616,15 @@ def save_history(file, messages):
 
 # ---------------------------------------------------------------- the agent
 
-def ask(spec, key, root, system, message, file, holder, progress, write=False, run=None, timeout=1800):
+def ask(spec, key, root, system, message, file, holder, progress, write=False, run=None, timeout=1800, files=None):
     """Give the model a message and return its reply, after running the tools it asks for.
     file keeps its memory of the conversation; run(command) runs a command, or None if it may not."""
     context = int(spec.get("context") or 0) or SERVICES[spec["service"]]["context"]
-    use_tools = True
+    use_tools = sees = True
     if spec["service"] == "ollama":
-        most, can = ollama_model(spec["url"], spec["model"])
+        most, can, see = ollama_model(spec["url"], spec["model"])
         context = min(context, most or context)
-        use_tools = can is not False
+        use_tools, sees = can is not False, see is not False
     lock = threading.Lock()
     new = []  # messages that arrive while it works
     state = {"closed": False}
@@ -627,7 +639,7 @@ def ask(spec, key, root, system, message, file, holder, progress, write=False, r
     holder["steer"] = steer
     box = Tools(root, run, limit=max(2000, min(20000, context * CHARS_PER_TOKEN // 5)))
     messages = load_history(file)
-    messages.append({"role": "user", "content": message})
+    messages.append(with_files(message, files, box))
     holder["changed"] = box.changed
     last, repeats, nudges = None, 0, 0
     try:
@@ -635,12 +647,15 @@ def ask(spec, key, root, system, message, file, holder, progress, write=False, r
             tools = (READ_TOOLS + (WRITE_TOOLS if write else []) + (RUN_TOOLS if run else [])) if use_tools else []
             intro = system + "\n\n" + abilities(tools)
             room = context * CHARS_PER_TOKEN * 3 // 4 - len(intro) - len(json.dumps(tools))  # a quarter is for the reply
-            sent = [{"role": "system", "content": intro}] + clean(fit(messages, max(2000, room)), spec["service"])
+            sent = [{"role": "system", "content": intro}] + clean(fit(messages, max(2000, room)), spec["service"], sees)
             try:
                 got = call_model(spec, key, sent, tools, context, timeout, holder, progress)
             except ServiceError as e:
                 if tools and e.status in (400, 404, 422) and re.search(r"tool|function.?call", str(e), re.I):
                     use_tools = False  # this model can't use tools: it can still take part in the talk
+                    continue
+                if sees and e.status in (400, 404, 415, 422) and any(m.get("images") for m in messages):
+                    sees = False  # most likely a model for text only
                     continue
                 raise
             messages.append(got)
@@ -670,9 +685,9 @@ def ask(spec, key, root, system, message, file, holder, progress, write=False, r
                 arrived, new[:] = list(new), []
                 if not calls and not arrived:
                     state["closed"] = True
-            for text, _ in arrived:
+            for text, job in arrived:
                 progress("read the new message")
-                messages.append({"role": "user", "content": text})
+                messages.append(with_files(text, (job or {}).get("files"), box))
             save_history(file, messages)
             if state["closed"]:
                 return got["content"].strip()
@@ -688,11 +703,55 @@ def ask(spec, key, root, system, message, file, holder, progress, write=False, r
                 holder["late"](job)
 
 
-def clean(messages, service):
-    """Without our own bookkeeping fields. Only Ollama wants the tool's name with its result."""
+def with_files(text, files, box):
+    """A message from the user with the attached files: pictures to look at, short texts written out."""
+    m = {"role": "user", "content": text}
+    for f in files or []:
+        box.extra.add(Path(f["path"]).resolve())
+        if f["image"]:
+            m.setdefault("images", []).append(f["small"])
+            continue
+        try:
+            words = box.text(Path(f["path"]))
+        except (ToolError, OSError) as e:
+            words = f"(You can't read this file: {e} Ask a teammate who can open it.)"
+        cut = len(words) > box.limit
+        m["content"] += f"\n\n--- {f['name']} ---\n{words[:box.limit]}" + ("\n... (cut: the file is longer)" if cut else "")
+    return m
+
+
+def pictures(paths):
+    """The pictures that still exist, as (type, base64)."""
     out = []
-    for m in messages:
+    for path in paths:
+        try:
+            kind = image_type(path)
+            if kind:
+                out.append((kind, base64.b64encode(Path(path).read_bytes()).decode("ascii")))
+        except OSError:
+            pass
+    return out
+
+
+def clean(messages, service, sees=True):
+    """Without our own bookkeeping fields. Only Ollama wants the tool's name with its result."""
+    out, left = [], MAX_PICTURES
+    keep = {}
+    for i in range(len(messages) - 1, -1, -1):  # the newest pictures
+        paths = (messages[i].get("images") or [])[:left]
+        keep[i], left = paths, left - len(paths)
+    for i, m in enumerate(messages):
         m = dict(m)
+        paths = m.pop("images", None)
+        if paths and not sees:
+            m["content"] += "\n\n" + BLIND
+        elif keep[i]:
+            found = pictures(keep[i])
+            if found and service == "ollama":
+                m["images"] = found
+            elif found:
+                m["content"] = [{"type": "text", "text": m["content"]}] + [
+                    {"type": "image_url", "image_url": {"url": f"data:{kind};base64,{data}"}} for kind, data in found]
         if m.get("tool_calls"):
             m["tool_calls"] = [{k: v for k, v in c.items() if k != "_i"} for c in m["tool_calls"]]
         if service != "ollama":
