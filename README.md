@@ -140,6 +140,8 @@ Your phone can't call your computer directly from another network. So both call 
    npx wrangler deploy
    ```
    The first command opens Cloudflare in your browser, where you allow it. The second shows your relay's address, for example `https://agent-bridge-relay.your-name.workers.dev`.
+
+   On a new account, first open **Compute → Workers** once on [dash.cloudflare.com](https://dash.cloudflare.com). Cloudflare then picks the `your-name` part, often from your email address. If you want another name, change it there before you connect a phone. A new address can take a few minutes to start working.
 3. In Agent Bridge on the computer, under **Phone**, click **Set up** next to **From anywhere** and paste the address. Wait until it says **on**.
 4. Click **Connect a phone** (or **New code**) and scan the code. A phone that is already connected learns about the relay the next time it opens on your Wi-Fi.
 
