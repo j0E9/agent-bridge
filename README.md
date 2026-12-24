@@ -73,7 +73,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 ## 3. Use it
 
-**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. The app makes a folder for it in `Agent Bridge` in your home folder, and the team starts.
+**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
 
 **Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
 
@@ -154,6 +154,7 @@ Your phone can't call your computer directly from another network. So both call 
 
 - **Claude and Codex can change files and run commands** (tests, builds) in the project folder. Each command is checked by the tool's own automatic reviewer (Claude `--permission-mode auto`, Codex `--approve-for-me`). To stop them running commands, set **Commands** to *Blocked* under **Speed**. Use Git so you can review or undo changes.
 - **While an AI works** you see a live panel with a timer and what it's doing now ("running npm test", "editing app.py").
+- **You can see which answer counts.** When the work is over, the answer is marked **Final answer** in green, with a **Copy answer** button, and the AIs' talk is folded away above it. If the work stopped early, the chat says there is no final answer yet.
 - **Replies are written for you, not for programmers.** They start with the result, then say what was built, how it works and what was checked. Details meant for the other AI are folded away, and long reports go in a Markdown file in the project.
 - **Diagrams:** when something has several parts, the AI adds a flowchart (`mermaid` syntax) and the app draws it. Anything the app can't draw is shown as text.
 - **Every hop uses your Claude, Codex or cloud usage.** Local models are free. Lower the hop limit if you want to keep usage down.
@@ -176,7 +177,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_model`, `codex_model` | `""` | Model to use; empty means the tool's default |
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
 | `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
-| `projects_folder` | `""` | Where **Start something new** makes its folders; empty means `Agent Bridge` in your home folder |
+| `projects_folder` | `""` | Where **Start something new** makes its folders. The app saves your last choice here; empty means `Agent Bridge` in your home folder |
 | `ais` | `{}` | The AIs you added. Change them in the app |
 | `phone_access` | `false` | Whether phone access is on. The app changes this for you |
 | `phone_port` | `8766` | Port for phones |

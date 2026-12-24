@@ -1,5 +1,6 @@
 """Tests for teams of any size and for plain models, against a pretend model service.
 Run: python tests/test_team.py"""
+import http.client
 import json
 import os
 import sys
@@ -383,6 +384,62 @@ class Team(Base):
             self.assertEqual(len(list(self.dir.iterdir())), 5)
         finally:
             b.CONFIG["projects_folder"] = ""
+
+    def finals(self, w):
+        return [(m["from"], m["text"]) for m in self.wait(w)["messages"] if m.get("final")]
+
+    def test_marks_the_final_answer(self):
+        x, y = add("Ann"), add("Bob")
+        w = self.project(x, y)
+        ANSWERS[:] = [{"content": "Built it. [DONE]"}, {"content": "Checked, it works. [DONE]"}]
+        self.say(w, x, "build", relay=True)
+        self.assertEqual(self.finals(w), [(y, "Checked, it works. [DONE]")])  # not the one that still had to be checked
+        ANSWERS[:] = [{"content": "one"}, {"content": "two"}]
+        self.say(w, "all", "your view?", mode="discuss")
+        self.assertEqual(len(self.finals(w)), 3)  # each answered on its own
+
+    def test_no_final_answer_when_cut_short(self):
+        x, y = add("Ann"), add("Bob")
+        for answers, hops in (([{"content": "part one"}, {"content": "part two"}], 1),  # no messages left
+                              ([{"content": "Which color?\n[ASK USER] Red or blue?"}], 9)):
+            w = self.project(x, y)
+            ANSWERS[:] = answers
+            self.say(w, x, "build", relay=True, hops=hops)
+            self.assertEqual(self.finals(w), [], answers)
+            ANSWERS[:] = [{"content": "All good. [DONE]"}, {"content": "Yes. [DONE]"}]
+            self.say(w, x, "continue", relay=True)
+            self.assertEqual(self.finals(w), [(y, "Yes. [DONE]")])
+
+    def test_choose_where_new_projects_go(self):
+        server = ThreadingHTTPServer(("127.0.0.1", 0), b.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+
+        def new(folder, **more):
+            c = http.client.HTTPConnection("127.0.0.1", server.server_address[1], timeout=10)
+            c.request("POST", "/api/projects", json.dumps({"new": True, "name": "Idea", "folder": folder, **more}))
+            r = c.getresponse()
+            answer = json.loads(r.read())
+            c.close()
+            return r.status, answer
+
+        first, second = self.dir / "first", self.dir / "second"  # the default is made when needed
+        second.mkdir()
+        b.CONFIG["projects_folder"] = str(first)
+        try:
+            self.assertEqual(new("")[1]["path"], str(first / "Idea"))
+            for bad in ("second", str(self.dir / "typo")):
+                status, answer = new(bad)
+                self.assertEqual(status, 400, answer)
+            self.assertEqual(new(str(second), team=["nobody"])[0], 400)
+            self.assertEqual((list(second.iterdir()), (self.dir / "typo").exists()), ([], False))
+            self.assertEqual(b.CONFIG["projects_folder"], str(first))
+            self.assertEqual(new(f'"{second}"')[1]["path"], str(second / "Idea"))  # "Copy as path" adds quotes
+            self.assertEqual(json.loads(b.CONFIG_FILE.read_text(encoding="utf-8"))["projects_folder"], str(second))
+            self.assertEqual(new("")[1]["path"], str(second / "Idea 2"))  # remembered
+        finally:
+            b.save_config({"projects_folder": ""})
+            server.shutdown()
+            server.server_close()
 
     def test_everyone_at_once(self):
         ids = [add(n) for n in ("Ann", "Bob", "Cy", "Di", "Ed")]

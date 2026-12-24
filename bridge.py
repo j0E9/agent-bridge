@@ -356,13 +356,28 @@ def projects_folder():
     return Path(CONFIG.get("projects_folder") or Path.home() / "Agent Bridge").expanduser()
 
 
-def new_folder(name):
+def choose_folder(text):
+    """The folder the user typed for new projects. Only the default one may not exist yet."""
+    raw = str(text).strip().strip('"').strip("'").strip()
+    if not raw:
+        return projects_folder()
+    folder = Path(raw).expanduser()
+    if not folder.is_absolute():
+        raise ValueError(f"Give the full folder path, for example {Path.home() / 'Projects'}")
+    folder = Path(os.path.abspath(folder))
+    if folder != projects_folder() and not folder.is_dir():
+        raise ValueError(f"This folder doesn't exist: {folder}")
+    return folder
+
+
+def new_folder(name, inside=None):
     """Make a new, empty folder for a project and return its path."""
+    inside = inside or projects_folder()
     base = " ".join(re.sub(r"[^\w .-]", " ", name).split())[:50].strip(" .-") or "New project"
     if re.fullmatch(r"(?i)(con|prn|aux|nul|com\d|lpt\d)(\..*)?", base):  # Windows keeps these names for itself
         base = "Project " + base
     for n in range(1, 1000):
-        folder = projects_folder() / (base if n == 1 else f"{base} {n}")
+        folder = inside / (base if n == 1 else f"{base} {n}")
         try:
             folder.mkdir(parents=True)
             return str(folder)
@@ -1001,8 +1016,12 @@ class Lane:
                     # A word to one agent doesn't end the teamwork it is in.
                     cur.update({k: job[k] for k in ("mode", "confirming") + (() if job["how"] == "only" else ("relay",))})
                     return "live"
-            self.jobs.put(job)
+            self.put(job)
             return "queued" if cur else "started"
+
+    def put(self, job):
+        self.worker.begin()
+        self.jobs.put(job)
 
     def stop(self):
         with self.lock:
@@ -1011,6 +1030,7 @@ class Lane:
                     self.jobs.get_nowait()
                 except queue.Empty:
                     break
+                self.worker.end()
             job = self.job
             if job:
                 job["holder"]["stopped"] = True
@@ -1029,16 +1049,18 @@ class Lane:
             try:
                 self.handle(job)
             except Exception as e:  # never let the lane die
+                self.worker.ends.append(None)
                 if job["holder"].get("stopped"):
                     self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
                 else:
                     self.say("user", f"Error: {e}", "error", sender="bridge")
             finally:
+                self.worker.end()  # before the page sees that the work is over
                 with self.lock:
                     self.job = None
 
     def say(self, to, text, kind="message", sender=None, live=False, changed=None):
-        add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed)
+        return add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed)
 
     @staticmethod
     def sender(job):
@@ -1118,7 +1140,7 @@ class Lane:
             if text:
                 self.say("user", text.replace(DONE_MARK, "").strip())
 
-        job["holder"].update(mode=job["mode"], notes=notes, interim=interim, late=self.jobs.put)
+        job["holder"].update(mode=job["mode"], notes=notes, interim=interim, late=self.put)
         try:
             reply = run_agent(agent, p, system, message, job["holder"], self.progress, job["mode"])
             update_project(self.pid, lambda q: q.setdefault("seen", {}).update({agent: seen}))
@@ -1127,6 +1149,7 @@ class Lane:
             if sid:  # only this agent's: the other one may have saved its own meanwhile
                 update_project(self.pid, lambda q: q["sessions"].update({agent: sid}))
         if job["holder"].get("stopped"):
+            self.worker.ends.append(None)
             self.say("user", f"{name_of(agent)} stopped.", "info", sender="bridge")
             return
         changed = job["holder"].get("changed") if plain and abilities(agent) != ACCESS["read"] and job["mode"] in MAKES else None
@@ -1140,6 +1163,7 @@ class Lane:
             return
         done = question is None and reply.rstrip().endswith(DONE_MARK)
         if question:
+            self.worker.ends.append("question")
             self.say("user", reply, "question", changed=changed)
             self.say("user", f"{name_of(agent)} is waiting for your answer. Reply below to continue.",
                      "info", sender="bridge")
@@ -1160,8 +1184,10 @@ class Lane:
             to = to[:1] + [a for a in to[1:] if self.worker.take_hop()]
             self.pass_on(job, to if len(to) > 1 else to[0], text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
             return
-        self.say("user", reply or "(empty reply)", changed=changed)
+        answer = self.say("user", reply or "(empty reply)", changed=changed)
+        self.worker.ends.append(answer)
         if wants_relay and not done:
+            self.worker.ends.append(None)
             self.say("user", "Hop limit reached, so the relay paused. Send a message to continue.",
                      "info", sender="bridge")
 
@@ -1215,6 +1241,33 @@ class ProjectWorker:
         self.hops = 0  # relays and notes left; shared, so two agents can't multiply them
         self.lock = threading.Lock()
         self.lanes = {}
+        self.open = 0   # jobs waiting or being worked on
+        self.ends = []  # how jobs ended since the team started: an answer to the user, "question", or None (cut short)
+
+    def begin(self):
+        with self.lock:
+            if not self.open:
+                self.ends = []
+            self.open += 1
+
+    def end(self):
+        """A job is over. After the last one, mark which message is the final answer, so the user doesn't have to guess."""
+        with self.lock:
+            self.open -= 1
+            if self.open or "question" in self.ends:
+                return
+            answers = []
+            while self.ends and self.ends[-1]:
+                answers.append(self.ends.pop())
+            done = [m for m in answers if m["text"].rstrip().endswith(DONE_MARK)]
+            final = {m["n"] for m in done[:1] or answers}  # several AIs can each answer on their own
+
+            def mark(p):
+                for m in p["messages"]:
+                    if m["n"] in final:
+                        m["final"] = True
+            if final:
+                update_project(self.pid, mark)
 
     def lane(self, agent):
         with self.lock:
@@ -1524,14 +1577,19 @@ class Handler(BaseHTTPRequestHandler):
             # Windows "Copy as path" wraps the path in quotes; drop them.
             raw = (data.get("path") or "").strip().strip('"').strip("'").strip()
             path = os.path.abspath(os.path.expanduser(raw))
-            if data.get("new") and name:  # start from an idea: make a folder for it
-                try:
-                    path = new_folder(name)
-                except OSError as e:
-                    return self.send_json({"error": f"Couldn't make a folder: {e}"}, 400)
             team = data.get("team")
             if team is not None and (not isinstance(team, list) or not team or any(a not in AGENTS for a in team)):
                 return self.send_json({"error": "Pick at least one AI."}, 400)
+            if data.get("new") and name:  # start from an idea: make a folder for it
+                try:
+                    inside = choose_folder(data.get("folder") or "")
+                    path = new_folder(name, inside)
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
+                except OSError as e:
+                    return self.send_json({"error": f"Couldn't make a folder: {e}"}, 400)
+                if inside != projects_folder():
+                    save_config({"projects_folder": str(inside)})  # offered again next time
             if not name or not os.path.isdir(path):
                 return self.send_json({"error": "Give a name and a folder that exists (no quotes needed)."}, 400)
             p = {"id": uuid.uuid4().hex[:12], "name": name, "path": path,
@@ -1738,7 +1796,8 @@ def open_window(url=None, html=None):
         return False
     storage = HOME / "window"
     storage.mkdir(parents=True, exist_ok=True)
-    webview.create_window("Agent Bridge", url, html=html, width=1280, height=860, min_size=(760, 520))
+    webview.create_window("Agent Bridge", url, html=html, width=1280, height=860, min_size=(760, 520),
+                          text_select=True)  # pywebview blocks selecting text otherwise
     # private_mode=False keeps the last opened project between launches.
     webview.start(private_mode=False, storage_path=str(storage))
     return True  # the window was closed
