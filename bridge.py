@@ -27,9 +27,10 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import anywhere
+import attach
 import keys
 import llm
 import phone
@@ -298,6 +299,7 @@ def load_config():
 
 CONFIG = load_config()
 KEYS = keys.Keys(HOME / "keys.json")
+FILES = attach.Files(HOME / "files")
 
 
 def load_agents():
@@ -432,10 +434,12 @@ def noted_pulls():
     return out
 
 
-def add_message(pid, sender, to, text, kind="message", live=False, changed=None, first=None):
+def add_message(pid, sender, to, text, kind="message", live=False, changed=None, first=None, files=None):
     msg = {"n": 0, "time": time.time(), "from": sender, "to": to, "text": text, "kind": kind}
     if live:
         msg["live"] = True  # reached an agent in the middle of its work
+    if files:
+        msg["files"] = files
     if first:
         msg["first"] = first  # who reads a message to the whole team first
     if changed is not None:
@@ -640,6 +644,9 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
         cmd += ["--effort", spec["effort"]]
     if proc_holder.get("mode") == "research":
         cmd += ["--allowedTools", "WebSearch"]
+    # Attached files are outside the project; also for messages that arrive while it works.
+    FILES.folder(project["id"]).mkdir(parents=True, exist_ok=True)
+    cmd += ["--add-dir", str(FILES.folder(project["id"]))]
     sid = project["sessions"].get(agent)
     if sid:
         cmd += ["--resume", sid]
@@ -778,14 +785,15 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
     def send(obj):
         return proc_holder["write"](json.dumps(obj) + "\n")
 
-    def user_input(text):
-        return [{"type": "text", "text": text}]
+    def user_input(text, files):
+        return [{"type": "text", "text": text}] + [
+            {"type": "localImage", "path": f["path"]} for f in files or [] if f["image"]]
 
     def send_steer(text, job):  # call with the lock held
         st["id"] += 1
         st["asked"][st["id"]] = job
         return send({"id": st["id"], "method": "turn/steer", "params": {
-            "threadId": st["thread"], "expectedTurnId": st["turn"], "input": user_input(text)}})
+            "threadId": st["thread"], "expectedTurnId": st["turn"], "input": user_input(text, (job or {}).get("files"))}})
 
     def steer(text, job):
         """Give Codex another message while it works. False if it has just finished."""
@@ -841,7 +849,7 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
                 send({"id": 1, "method": "thread/start", "params": options})
         elif n == 1:
             st["thread"] = ev["result"]["thread"]["id"]
-            params = {"threadId": st["thread"], "input": user_input(prompt)}
+            params = {"threadId": st["thread"], "input": user_input(prompt, proc_holder.get("files"))}
             if spec.get("effort"):
                 params["effort"] = spec["effort"]
             st["started"] = True
@@ -1009,7 +1017,7 @@ def ask_llm(project, system, message, proc_holder, progress, agent, mode):
             return out
     return llm.ask(spec, KEYS.get(agent, spec["url"]), project["path"], system, message,
                    chat_file(project["id"], agent, sid), proc_holder, progress or (lambda text: None),
-                   write=access in ("edit", "full"), run=run, timeout=CONFIG["timeout_minutes"] * 60)
+                   write=access in ("edit", "full"), run=run, files=proc_holder.get("files"), timeout=CONFIG["timeout_minutes"] * 60)
 
 
 def run_agent(agent, project, system, message, proc_holder, progress, mode):
@@ -1045,7 +1053,7 @@ class Lane:
             cur = self.job
             steer = cur and not cur["holder"].get("stopped") and cur["holder"].get("steer")
             if steer:
-                text = f"[From {self.sender(job)}, while you are working]\n{job['text']}\n\n{LIVE_NOTE}"
+                text = f"[From {self.sender(job)}, while you are working]\n{job['text']}{attach.describe(job['files'])}\n\n{LIVE_NOTE}"
                 if job["how"] == "decide":
                     text += "\n" + LIVE_TEAM
                 if job["mode"] != cur["mode"]:
@@ -1166,8 +1174,8 @@ class Lane:
                                      others_are="other AI agents" if many else "another AI coding agent",
                                      path=p["path"], done=DONE_MARK) + "\n" + system
         seen = len(p["messages"])
-        missed = self.missed(p, job) if others else ""
-        message = f"{missed}[From {self.sender(job)}]\n{job['text']}"
+        missed, older = self.missed(p, job) if others else ("", [])
+        message = f"{missed}[From {self.sender(job)}]\n{job['text']}{attach.describe(job['files'])}"
 
         def notes(text):
             """Pass notes in the agent's running commentary to the teammates at once."""
@@ -1179,7 +1187,7 @@ class Lane:
             if text:
                 self.say("user", text.replace(DONE_MARK, "").strip())
 
-        job["holder"].update(mode=job["mode"], notes=notes, interim=interim, late=self.put,
+        job["holder"].update(mode=job["mode"], files=older + job["files"], notes=notes, interim=interim, late=self.put,
                              pull=lambda url: note_pull(self.pid, url, agent))
         try:
             reply = run_agent(agent, p, system, message, job["holder"], self.progress, job["mode"])
@@ -1232,11 +1240,11 @@ class Lane:
                      "info", sender="bridge")
 
     def missed(self, p, job, limit=9000):
-        """What the team and the user said since this agent's last turn, that wasn't sent to it."""
+        """What the team and the user said since this agent's last turn, that wasn't sent to it, and the files with it."""
         agent, messages = self.agent, p["messages"]
         new = agent not in (p.get("seen") or {}) and not p["sessions"].get(agent)  # it may have joined later
         since = (p.get("seen") or {}).get(agent, len(messages) if p["sessions"].get(agent) else 0)
-        out = []
+        out, files = [], []
         for m in reversed(messages[since:]):
             if (m["from"] in ("bridge", agent) or m["to"] == agent or m.get("first") == agent or m["kind"] == "error"
                     or isinstance(m["to"], list) and agent in m["to"]):
@@ -1245,11 +1253,13 @@ class Lane:
                 continue
             text = m["text"].replace(DONE_MARK, "").strip()
             text = text if len(text) <= 3000 else text[:3000] + " ... (shortened)"
-            out.append(f"{name_of(m['from'])} to {name_of(m['to'])}: {text}")
+            sent = FILES.for_ai(self.pid, m.get("files"))
+            files = sent + files
+            out.append(f"{name_of(m['from'])} to {name_of(m['to'])}: {text}{attach.describe(sent)}")
             limit -= len(text)
             if limit < 0:
                 break
-        return MISSED.format(text="\n\n".join(reversed(out))) if out else ""
+        return MISSED.format(text="\n\n".join(reversed(out))) if out else "", files
 
     def pass_on(self, job, to, text, shown=None, kind="message", confirming=False, changed=None):
         """Send text to another agent, or a list of them: into its current work if it is busy, else as a new job."""
@@ -1268,11 +1278,11 @@ def name_of(who):
     return AGENTS.get(who) or (CONFIG["ais"].get(who) or {}).get("name", who)
 
 
-def new_job(sender, text, relay, mode, confirming=False, how=None, group=None):
+def new_job(sender, text, relay, mode, confirming=False, how=None, group=None, files=None):
     """how: "decide" (the team decides who does what), "together" (all start at once), "only" (just this agent) or None.
     group: the agents that take part; None is the whole team."""
     return {"sender": sender, "text": text, "relay": relay, "mode": mode if mode in MODES else "build",
-            "confirming": confirming, "how": how, "group": group, "holder": {"proc": None}}
+            "confirming": confirming, "how": how, "group": group, "files": files or [], "holder": {"proc": None}}
 
 
 class ProjectWorker:
@@ -1327,7 +1337,7 @@ class ProjectWorker:
         able = [a for a in team if spec_of(a).get("service") not in LOCAL] + team
         return next((a for a in able if self.lane(a).job is not None), able[0])
 
-    def submit(self, target, sender, text, relay, max_hops, mode):
+    def submit(self, target, sender, text, relay, max_hops, mode, files=None):
         """Send a message. target: "team" (they decide who does what), "all" (everyone starts at once),
         a list (only these agents take part) or one agent (it starts, the relay goes on with the team).
         Returns how each agent got it."""
@@ -1343,7 +1353,8 @@ class ProjectWorker:
             targets, group, how = target, target, "together" if len(target) > 1 else "only"
         else:
             targets = [target]
-        return {a: self.lane(a).deliver(new_job(sender, text, relay, mode, how=how, group=group)) for a in targets}
+        return {a: self.lane(a).deliver(new_job(sender, text, relay, mode, how=how, group=group,
+                                             files=FILES.for_ai(self.pid, files))) for a in targets}
 
     def stop(self, agent=None):
         for a, lane in list(self.lanes.items()):
@@ -1535,6 +1546,8 @@ class Handler(BaseHTTPRequestHandler):
         elif path.startswith("/api/projects/"):
             pid, *more = path.split("/")[3:]
             p = read_project(pid)
+            if p is not None and len(more) == 2 and more[0] == "files":
+                return self.send_picture(pid, more[1])
             if p is None or more not in ([], ["pulls"]):
                 return self.send_json({"error": "not found"}, 404)
             if more:
@@ -1550,11 +1563,43 @@ class Handler(BaseHTTPRequestHandler):
         else:
             self.send_json({"error": "not found"}, 404)
 
+    def send_picture(self, pid, fid):
+        # Only pictures: another file, such as a web page, could act in this app's name if the browser opened it.
+        full = "full" in parse_qs(urlparse(self.path).query, keep_blank_values=True)
+        path = FILES.path(pid, fid, small=not full)
+        kind = path and attach.image_type(path)
+        if not kind:
+            return self.send_json({"error": "not found"}, 404)
+        data = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", kind)
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def receive_file(self, pid):
+        """The body is the file itself. ?name= is its name; ?small= means a smaller copy of that picture."""
+        ask = parse_qs(urlparse(self.path).query)
+        length = self.headers.get("Content-Length") or ""
+        try:
+            if read_project(pid) is None:
+                raise ValueError("not found")
+            got = FILES.save(pid, ask.get("name", ["file"])[0], self.rfile, int(length) if length.isdigit() else 0,
+                             ask.get("small", [None])[0])
+        except (ValueError, OSError) as e:
+            self.close_connection = True  # there may be more unread data
+            return self.send_json({"error": str(e) if isinstance(e, ValueError) else f"Couldn't save the file: {e}"}, 400)
+        return self.send_json(got)
+
     def do_POST(self):
         if not self.check_host() or not self.check_origin():
             self.skip_body()
             return self.send_json({"error": "forbidden"}, 403)
         parts = urlparse(self.path).path.strip("/").split("/")
+        if len(parts) == 4 and parts[:2] == ["api", "projects"] and parts[3] == "files":
+            return self.receive_file(parts[2])
         try:
             data = self.body()
         except ValueError:
@@ -1659,7 +1704,11 @@ class Handler(BaseHTTPRequestHandler):
                     target = [a for a in team if a in target] if all(a in team for a in target) else None
                 elif target not in (*team, "all", "team"):
                     target = None
-                if not target or not text:
+                ids = data.get("files") or []
+                files = [FILES.get(pid, f) for f in ids] if isinstance(ids, list) else [None]
+                if None in files or len(files) > attach.MAX_FILES:
+                    return self.send_json({"error": f"Attach the files again, {attach.MAX_FILES} at most."}, 400)
+                if not target or not (text or files):
                     return self.send_json({"error": "Pick an AI of this project's team and write a message."}, 400)
                 relay = bool(data.get("relay", True))
                 hops = int(data.get("max_hops") or CONFIG["default_max_hops"])
@@ -1669,8 +1718,8 @@ class Handler(BaseHTTPRequestHandler):
                 first = w.first(team) if target == "team" else None
                 reached = target if isinstance(target, list) else team if target == "all" else [first or target]
                 add_message(pid, "user", target if target in ("all", "team") or len(reached) > 1 else reached[0], text,
-                            live=any(w.lane(a).job for a in reached), first=first)
-                how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode)
+                            live=any(w.lane(a).job for a in reached), first=first, files=files)
+                how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode, files)
                 return self.send_json({"ok": True, "delivery": how})
             if action == "stop":
                 agent = data.get("agent") if data.get("agent") in AGENTS else None
@@ -1709,6 +1758,7 @@ class Handler(BaseHTTPRequestHandler):
             if action == "delete":
                 with STORE_LOCK:
                     project_file(pid).unlink(missing_ok=True)
+                FILES.remove_all(pid)
                 return self.send_json({"ok": True})
         self.send_json({"error": "not found"}, 404)
 

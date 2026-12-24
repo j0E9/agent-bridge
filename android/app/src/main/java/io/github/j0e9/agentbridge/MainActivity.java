@@ -2,6 +2,7 @@ package io.github.j0e9.agentbridge;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.graphics.Color;
@@ -22,6 +23,7 @@ import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -49,6 +51,7 @@ import java.security.cert.X509Certificate;
 /** Connects to Agent Bridge on the computer and shows its page. */
 public class MainActivity extends Activity {
     private static final String SCHEME = "agentbridge";
+    private static final int FILES = 7;
 
     private Computer computer;
     private FrameLayout root;
@@ -56,6 +59,7 @@ public class MainActivity extends Activity {
     private String address = "";  // the computer's address the chat uses
     private int attempt = 0;      // answers of older attempts are ignored
     private boolean away = false;
+    private ValueCallback<Uri[]> chosen;  // waits for the files the user is choosing
 
     @Override
     protected void onCreate(Bundle state) {
@@ -152,7 +156,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        away = true;
+        away = chosen == null; // choosing files covers this screen for a moment
         if (web != null) web.onPause();
     }
 
@@ -178,7 +182,17 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true); // remembers the last opened project
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        web.setWebChromeClient(new WebChromeClient()); // shows the page's confirm and prompt boxes
+        s.setUserAgentString(s.getUserAgentString() + " AgentBridge/1"); // tells the page that files can be attached
+        web.setWebChromeClient(new WebChromeClient() { // also shows the page's confirm and prompt boxes
+            @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> answer, FileChooserParams wanted) {
+                give(null);
+                chosen = answer;
+                Intent pick = new Intent(Intent.ACTION_GET_CONTENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                try { startActivityForResult(pick, FILES); } catch (ActivityNotFoundException e) { give(null); }
+                return true;
+            }
+        });
         web.setWebViewClient(new WebViewClient() {
             @Override public void onReceivedSslError(WebView v, SslErrorHandler handler, SslError error) {
                 // The computer made its own certificate, so Android can't vouch for it. We can: it must be the paired one.
@@ -211,7 +225,24 @@ public class MainActivity extends Activity {
                 ok -> { if (web != null) web.loadUrl(url); });
     }
 
+    /** Hands the chosen files to the page; null when nothing was chosen. */
+    private void give(Uri[] files) {
+        ValueCallback<Uri[]> to = chosen;
+        chosen = null;
+        if (to != null) to.onReceiveValue(files);
+    }
+
+    private static Uri[] filesIn(Intent data) {
+        if (data == null) return null;
+        ClipData many = data.getClipData();
+        if (many == null) return data.getData() == null ? null : new Uri[]{data.getData()};
+        Uri[] files = new Uri[many.getItemCount()];
+        for (int i = 0; i < files.length; i++) files[i] = many.getItemAt(i).getUri();
+        return files;
+    }
+
     private void closeChat() {
+        give(null);
         WebView old = web;
         web = null;
         root.removeAllViews();
@@ -288,6 +319,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
+        if (request == FILES) { give(result == RESULT_OK ? filesIn(data) : null); return; }
         IntentResult scan = IntentIntegrator.parseActivityResult(request, result, data);
         if (scan == null) { super.onActivityResult(request, result, data); return; }
         if (scan.getContents() == null) return; // cancelled

@@ -132,6 +132,13 @@
   #names div { padding:7px 10px; border-radius:5px; cursor:pointer; } #names div.on { background:var(--bg); } #names b { color:var(--who); } #names small { color:var(--muted); }
   #tags { display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:8px; font-size:13px; }
   #tags button { padding:2px 10px; border-radius:14px; font-size:13px; color:var(--who); } #tags button.on { background:var(--who); color:var(--bg); border-color:var(--who); }
+  .files { display:flex; gap:8px; flex-wrap:wrap; align-items:flex-end; } .files:empty { display:none; } .picked { margin:8px 0; } .body + .files { margin-top:8px; }
+  .file { display:flex; align-items:center; gap:8px; max-width:260px; min-height:34px; padding:4px 10px; border:1px solid var(--line); border-radius:8px; background:var(--bg); font-size:13px; }
+  .file span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .file small { color:var(--muted); white-space:nowrap; }
+  .file img { width:40px; height:40px; object-fit:cover; border-radius:5px; } .file button { padding:0 8px; font-size:16px; line-height:24px; min-height:28px; border:none; background:none; }
+  .shot { padding:0; border-radius:8px; overflow:hidden; background:var(--bg); } .shot img { display:block; height:140px; min-width:60px; max-width:260px; object-fit:contain; }
+  .dropping { outline:3px dashed var(--codex); outline-offset:-6px; }
+  #picBox { width:auto; max-width:96vw; max-height:96vh; padding:8px; } #picBox img { display:block; max-width:calc(96vw - 18px); max-height:calc(96vh - 18px); }
   #goes { color:var(--muted); } #goes.bad { color:var(--err); }
   #bar, #shade { display:none; }
   #phoneBox img { display:block; width:100%; max-width:228px; border-radius:8px; margin:8px 0; }
@@ -209,12 +216,14 @@
   <footer id="composer" hidden>
     <div id="names" hidden></div>
     <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div id="picked" class="files picked"></div>
     <div id="tags"></div>
     <div class="row">
       <label class="opt" title="Build: they write, test and review code together until it works. Research: they look things up, develop the idea and write it down. Discuss: they only talk and plan.">Mode
         <select id="mode"><option value="build">Build together</option><option value="research">Research or develop an idea</option><option value="discuss">Discuss only</option></select></label>
       <label class="opt"><input type="checkbox" id="relay" checked> Auto-relay between them</label>
       <label class="opt">Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
+      <button type="button" id="attach" title="Add pictures or files. You can also paste a picture or drop files here.">Attach files</button>
       <button class="primary" id="send">Send</button>
       <button id="stop" title="Stop all">Stop</button>
       <span id="status"></span>
@@ -224,6 +233,8 @@
 <dialog id="newBox"><form id="newForm">
   <h3>Start something new</h3>
   <label class="cli">Your idea, question or plan<textarea id="newText" rows="5" required placeholder="For example: an app that reminds my family to drink water. Or: which solar panels make sense for a small house?"></textarea></label>
+  <button type="button" id="newAttach">Attach files</button>
+  <div id="newPicked" class="files picked"></div>
   <label class="cli">What should they do? <select id="newMode">
     <option value="research">Research it or develop the idea</option><option value="build">Build it</option></select></label>
   <label class="cli">Name <input id="newName" maxlength="50" placeholder="automatic"></label>
@@ -234,6 +245,7 @@
   <div class="cli"><b class="no" id="newErr"></b></div>
   <div class="row"><button class="primary" type="submit" id="newGo">Start</button><button type="button" id="newCancel">Cancel</button></div>
 </form></dialog>
+<dialog id="picBox"><img alt=""></dialog>
 <dialog id="pullsBox">
   <h3>Pull requests</h3>
   <div id="pullsList"></div>
@@ -625,6 +637,12 @@ function copyButton(b, m) {
     .then(says => { b.textContent = says; setTimeout(() => b.textContent = label, 1800); });
 }
 
+const kb = n => n < 1048576 ? `${Math.max(1, Math.round(n / 1024))} KB` : `${(n / 1048576).toFixed(1)} MB`;
+const fileChip = f => `<span title="${esc(f.name)}">${esc(f.name)}</span><small>${kb(f.size)}</small>`;
+const sentFiles = m => !m.files ? "" : `<div class="files">` + m.files.map(f => f.image
+  ? `<button class="shot" title="${esc(f.name)}"><img src="/api/projects/${current}/files/${esc(f.id)}" alt="${esc(f.name)}"></button>`
+  : `<div class="file">${fileChip(f)}</div>`).join("") + "</div>";
+
 function renderMessage(m) {
   const d = document.createElement("div");
   const agent = isAI(m.from);
@@ -643,7 +661,10 @@ function renderMessage(m) {
     (m.changed ? ` <span class="chip" title="${esc(m.changed.join("\n") || "It changed nothing with its tools, whatever the text says")}">${m.changed.length ? `changed ${m.changed.length === 1 ? esc(m.changed[0].split("/").pop()) : m.changed.length + " files"}` : "no files changed"}</span>` : "") +
     (done && m.to !== "user" ? ` <span class="chip" title="A teammate checks it before it counts as final">asks for a check</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
-    `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>`;
+    `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>` + sentFiles(m);
+  d.querySelectorAll(".shot").forEach(b => b.onclick = () => {
+    $("picBox").firstChild.src = b.firstChild.src + "?full"; $("picBox").firstChild.alt = b.firstChild.alt; $("picBox").showModal();
+  });
   copyButton(d.querySelector(".copy"), m);
   if (text.replace(/```mermaid[\s\S]*?```/g, "").length > LONG && !ask) {
     const body = d.querySelector(".body"), btn = document.createElement("button");
@@ -886,13 +907,101 @@ $("addForm").onsubmit = async e => {
   } catch (err) { $("addErr").textContent = err.message; }
 };
 
-async function send() {
-  const text = $("text").value.trim(), {to, outside} = target();
-  if (!text || !current || outside.length) return;
+// Files for a message: chosen, pasted or dropped. They are sent to the computer together with the message.
+const MAX_FILE = 25 * 1048576, MAX_FILES = 10;
+async function smaller(file) { // a copy of a large picture that every AI and a phone can handle
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) return null;
   try {
-    await api(`/api/projects/${current}/send`, {to, text, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
-    $("text").value = ""; follow = true; refresh();
+    const pic = await createImageBitmap(file), k = Math.min(1, 1600 / Math.max(pic.width, pic.height));
+    if (k === 1 && file.size < 700000) return null;
+    const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(pic.width * k)); c.height = Math.max(1, Math.round(pic.height * k));
+    const g = c.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, c.width, c.height); g.drawImage(pic, 0, 0, c.width, c.height);
+    return await new Promise(done => c.toBlob(done, "image/jpeg", 0.88));
+  } catch { return null; }
+}
+async function upload(pid, query, blob) {
+  const r = await fetch(`/api/projects/${pid}/files?${new URLSearchParams(query)}`, {method: "POST", headers: {"Content-Type": "application/octet-stream"}, body: blob});
+  const j = await r.json();
+  if (!r.ok) throw new Error(j.error || r.statusText);
+  return j.id;
+}
+function filePicker(button, box, area) {
+  let files = [];
+  const input = document.createElement("input"); input.type = "file"; input.multiple = true;
+  const draw = () => {
+    box.innerHTML = files.map(f => `<div class="file">${f.url ? `<img src="${f.url}" alt="">` : ""}${fileChip(f.file)}<button type="button" aria-label="Remove ${esc(f.file.name)}" title="Remove">&times;</button></div>`).join("");
+    box.querySelectorAll("button").forEach((b, i) => b.onclick = () => { if (!me.busy) { URL.revokeObjectURL(files[i].url); files.splice(i, 1); draw(); } });
+  };
+  const me = {
+    busy: false,
+    get count() { return files.length; },
+    add(list) {
+      if (me.busy) return;
+      const no = [];
+      for (const file of list) {
+        if (files.length >= MAX_FILES) { no.push(`Only ${MAX_FILES} files fit in one message.`); break; }
+        if (!file.size) no.push(`${file.name} is empty or a folder.`);
+        else if (file.size > MAX_FILE) no.push(`${file.name} is too large: ${MAX_FILE / 1048576} MB at most.`);
+        else files.push({file, url: /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? URL.createObjectURL(file) : ""});
+      }
+      draw();
+      if (no.length) alert(no.join("\n"));
+    },
+    async send(pid, say) { // returns their ids; after a failure it goes on with the ones that are left
+      me.busy = true;
+      try {
+        for (const [i, f] of files.entries()) {
+          if (f.id && f.pid === pid) continue;
+          say(`Sending file ${i + 1} of ${files.length}...`);
+          let id;
+          try {
+            id = await upload(pid, {name: f.file.name}, f.file);
+            const small = await smaller(f.file);
+            if (small) await upload(pid, {small: id}, small);
+          } catch (e) { throw new Error(`Couldn't send ${f.file.name}: ${e.message}`); }
+          f.id = id; f.pid = pid;
+        }
+        return files.map(f => f.id);
+      } finally { me.busy = false; say(""); }
+    },
+    clear() { files.forEach(f => URL.revokeObjectURL(f.url)); files = []; draw(); },
+  };
+  input.onchange = () => { me.add([...input.files]); input.value = ""; };
+  button.onclick = () => {
+    if (onPhone && /; wv\)/.test(navigator.userAgent) && !/AgentBridge\//.test(navigator.userAgent)) alert("Update the Agent Bridge app on this phone to attach files.");
+    else input.click();
+  };
+  area.addEventListener("paste", e => { // copied cells or formatted text come with a picture too: then paste the text
+    const got = [...e.clipboardData.files];
+    if (got.length && !e.clipboardData.getData("text/plain")) { e.preventDefault(); me.add(got); }
+  });
+  const carries = e => e.dataTransfer && [...e.dataTransfer.types].includes("Files");
+  let depth = 0;
+  area.addEventListener("dragenter", e => { if (carries(e)) { depth++; area.classList.add("dropping"); } });
+  area.addEventListener("dragleave", e => { if (carries(e) && --depth <= 0) { depth = 0; area.classList.remove("dropping"); } });
+  area.addEventListener("drop", e => { depth = 0; area.classList.remove("dropping"); if (carries(e)) me.add([...e.dataTransfer.files]); });
+  return me;
+}
+for (const what of ["dragover", "drop"]) document.addEventListener(what, e => { // or the window would open the file
+  if (e.dataTransfer && [...e.dataTransfer.types].includes("Files")) e.preventDefault();
+});
+const picked = filePicker($("attach"), $("picked"), document.querySelector("main"));
+const newPicked = filePicker($("newAttach"), $("newPicked"), $("newBox"));
+$("picBox").onclick = () => $("picBox").close();
+
+let sending = false;
+async function send() {
+  const text = $("text").value.trim(), {to, outside} = target(), pid = current;
+  if (!(text || picked.count) || !pid || outside.length || sending) return;
+  sending = $("send").disabled = true;
+  const say = what => { $("send").textContent = what || "Send"; };
+  try {
+    const files = await picked.send(pid, say);
+    await api(`/api/projects/${pid}/send`, {to, text, files, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
+    if ($("text").value.trim() === text) $("text").value = "";
+    picked.clear(); follow = true; hint(); refresh();
   } catch (err) { alert(err.message); }
+  sending = $("send").disabled = false;
 }
 $("send").onclick = send;
 $("mode").onchange = () => { $("hops").value = HOPS[$("mode").value]; };
@@ -947,7 +1056,9 @@ function drawChoice(box, chosen) { // checkboxes for who takes part
 const chosen = box => [...box.querySelectorAll("input:checked")].map(i => i.value);
 
 // Start from an idea or a question: the app makes a folder for it and gives the message to the team.
+let newMade = null;
 async function startNew() {
+  newMade = null;
   closeMenu();
   await loadProjects();
   $("newErr").textContent = "";
@@ -969,9 +1080,11 @@ $("newForm").onsubmit = async e => {
   }
   $("newGo").disabled = true;
   try {
-    const p = await api("/api/projects", {new: true, name, team: who, folder: $("newFolder").value});
-    await api(`/api/projects/${p.id}/send`, {to: "team", text, relay: true, max_hops: HOPS[mode], mode});
-    $("newText").value = $("newName").value = ""; $("newBox").close(); $("relay").checked = true;
+    const p = newMade || await api("/api/projects", {new: true, name, team: who, folder: $("newFolder").value});
+    newMade = p; // if a file or the message fails, trying again doesn't make a second project
+    const files = await newPicked.send(p.id, what => { $("newGo").textContent = what || "Start"; });
+    await api(`/api/projects/${p.id}/send`, {to: "team", text, files, relay: true, max_hops: HOPS[mode], mode});
+    $("newText").value = $("newName").value = ""; $("newBox").close(); $("relay").checked = true; newPicked.clear(); newMade = null;
     open(p.id);
   } catch (err) { $("newErr").textContent = err.message; }
   $("newGo").disabled = false;

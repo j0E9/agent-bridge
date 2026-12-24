@@ -83,7 +83,11 @@ class Web:
             except ssl.SSLWantReadError:
                 result = None
             if self.out.pending:
-                self.pipe.send(self.out.read())
+                data = self.out.read()
+                for i in range(0, len(data), 16384):  # as the phone does
+                    self.pipe.send(data[i:i + 16384])
+            if result == b"":
+                raise EOFError  # the computer closed the connection
             if result is not None or step == self.tls.do_handshake and self.tls.version() and self.tls.cipher():
                 return result
             data = self.pipe.read()
@@ -92,7 +96,7 @@ class Web:
             self.inp.write(data)
 
     def ask(self, method, path, body=None, token=""):
-        data = json.dumps(body).encode() if body is not None else b""
+        data = body if isinstance(body, bytes) else json.dumps(body).encode() if body is not None else b""
         self.do(self.tls.write, (f"{method} {path} HTTP/1.1\r\nHost: x\r\nCookie: agent_bridge={token}\r\n"
                                  f"Content-Length: {len(data)}\r\n\r\n").encode() + data)
         got = b""
@@ -162,6 +166,12 @@ class Anywhere(unittest.TestCase):
         self.assertEqual((status, page), (200, (HERE.parent / "ui.html").read_bytes()))
         status, body = web.ask("GET", "/phone/where", token=token)
         self.assertIn(f"/{room}", json.loads(body)["addresses"][-1])
+        # A large file, more than the relay's pieces and the waiting room of a connection
+        bridge.write_project({"id": "photos", "name": "t", "path": HOME, "messages": [], "sessions": {}})
+        big = os.urandom(9_000_000)
+        status, body = web.ask("POST", "/api/projects/photos/files?name=big.bin", big, token)
+        self.assertEqual((status, json.loads(body)["size"]), (200, len(big)))
+        self.assertEqual(bridge.FILES.path("photos", json.loads(body)["id"]).read_bytes(), big)
         self.assertEqual(web.ask("POST", "/api/phone", {"action": "relay", "address": ""}, token)[0], 403)
         # Several connections at once, each with its own data
         results = []
