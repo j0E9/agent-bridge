@@ -108,6 +108,9 @@
   #aiList .item { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:13px; }
   #aiList .item span { flex:1; min-width:0; overflow-wrap:anywhere; } #aiList .item b { color:var(--who); }
   #aiList .item button { padding:2px 8px; font-size:12px; }
+  .setup .item { display:flex; align-items:center; gap:8px; margin:8px 0; font-size:13px; text-align:left; }
+  .setup .item span { flex:1; min-width:0; overflow-wrap:anywhere; } .setup .item button { margin:0; }
+  .empty .setup { max-width:440px; margin:26px auto 0; } .empty .setup .item { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:8px 0; color:var(--text); }
   #aiForm label { display:block; font-size:12px; color:var(--muted); } #aiForm .cli { margin-bottom:8px; }
   dialog { width:min(440px,92vw); border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); padding:18px; }
   #newWhere { overflow-wrap:anywhere; margin-bottom:8px; }
@@ -181,7 +184,7 @@
 <div id="shade"></div>
 <aside>
   <h1 class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkFnZW50IEJyaWRnZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJhMmEyNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzE2MTYxNSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJhcmNoIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZTA4YTU1Ii8+PHN0b3Agb2Zmc2V0PSIuNSIgc3RvcC1jb2xvcj0iI2I5OTNkNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzZmYTBlZiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiByeD0iNTgiIGZpbGw9InVybCgjYmcpIi8+PHBhdGggZD0iTTQ0IDE3MCBIMjEyIiBzdHJva2U9IiNlY2VjZWEiIHN0cm9rZS1vcGFjaXR5PSIuMTgiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTY2IDE1NiBRMTI4IDI0IDE5MCAxNTYiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNhcmNoKSIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iOTciIGN5PSIxMDYiIHI9IjgiIGZpbGw9IiNlY2VjZWEiLz48Y2lyY2xlIGN4PSIxMjgiIGN5PSI5MCIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjE1OSIgY3k9IjEwNiIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iMTY0IiByPSIyOCIgZmlsbD0iI2UwOGE1NSIvPjxjaXJjbGUgY3g9IjE5MCIgY3k9IjE2NCIgcj0iMjgiIGZpbGw9IiM2ZmEwZWYiLz48Y2lyY2xlIGN4PSI2NiIgY3k9IjE2NCIgcj0iMTEiIGZpbGw9IiMxNjE2MTUiIGZpbGwtb3BhY2l0eT0iLjM1Ii8+PGNpcmNsZSBjeD0iMTkwIiBjeT0iMTY0IiByPSIxMSIgZmlsbD0iIzE2MTYxNSIgZmlsbC1vcGFjaXR5PSIuMzUiLz48L3N2Zz4=" alt="" width="26" height="26">Agent Bridge <small id="ver" class="cli"></small></h1>
-  <div class="cli" id="clis"></div>
+  <div class="cli setup" id="clis"></div>
   <h2>Projects</h2>
   <button id="newBtn" class="primary">Start something new</button>
   <div id="projects"></div>
@@ -218,7 +221,7 @@
     <button id="pullsBtn" title="The project's pull requests on GitHub, and who created them">Pull requests</button>
   </header>
   <div id="threadWrap">
-    <div id="thread"><div class="empty">What do you want to work on?<br><button class="primary" onclick="startNew()">Start something new</button></div></div>
+    <div id="thread"><div class="empty">What do you want to work on?<br><button class="primary" onclick="startNew()">Start something new</button><div class="setup" id="setupBig"></div></div></div>
     <button id="jump" hidden>New messages ↓</button>
   </div>
   <footer id="composer" hidden>
@@ -270,6 +273,7 @@
   <label>Service <select id="aiService"></select></label>
   <label class="for-llm">Address <input id="aiUrl" placeholder="https://..." spellcheck="false"></label>
   <label class="for-llm" id="aiKeyRow">API key <input id="aiKey" type="password" autocomplete="off" spellcheck="false"></label>
+  <div class="cli for-llm"><a id="aiGet" target="_blank" rel="noopener"></a></div>
   <label>Model <input id="aiModel" list="aiModels" autocomplete="off" spellcheck="false"><datalist id="aiModels"></datalist></label>
   <div class="cli for-llm"><button type="button" id="aiFind">Show models</button> <span id="aiFound"></span></div>
   <label class="for-cli">Effort <select id="aiEffort"></select></label>
@@ -333,8 +337,8 @@ async function loadProjects() {
   drawAIs();
   $("barTitle").textContent = (j.projects.find(p => p.id === current) || {name: "Agent Bridge"}).name;
   $("ver").textContent = j.version ? "v" + j.version : "";
-  $("clis").innerHTML = Object.entries(j.clis).map(([k,ok]) =>
-    `${NAMES[k]} CLI: <b class="${ok?'ok':'no'}">${ok?'found':'not found'}</b>`).join(" &middot; ");
+  if (onPhone) $("clis").innerHTML = Object.entries(j.clis).filter(([, ok]) => !ok).map(([k]) =>
+    `<b class="no">${NAMES[k]} isn't installed on the computer.</b>`).join("<br>");
   $("projects").innerHTML = "";
   for (const p of j.projects) {
     const d = document.createElement("div");
@@ -1199,6 +1203,9 @@ function serviceChanged() {
   if (s) {
     $("aiUrl").value = s.url;
     $("aiKeyRow").hidden = !!s.local;
+    $("aiGet").parentNode.hidden = !s.get;
+    $("aiGet").href = s.get || "#";
+    $("aiGet").textContent = s.local ? `Don't have ${s.name}? Get it here` : `Sign in to ${s.name} to get a key`;
     $("aiKey").placeholder = editing && editing.has_key ? "saved (type a new one to replace it)" : "paste your key";
   } else $("aiEffort").innerHTML = `<option value="">default</option>` + efforts[k].map(e => `<option>${e}</option>`).join("");
   noteAccess();
@@ -1245,6 +1252,42 @@ function closeMenu() { const was = document.body.classList.contains("menu-open")
 $("menu").onclick = () => { document.body.classList.add("menu-open"); loadProjects(); };
 $("shade").onclick = closeMenu;
 $("options").onclick = () => { document.body.classList.toggle("options"); if (follow) toBottom(); };
+
+// Installing Claude and Codex and signing in, on the computer only.
+let setupTimer, setupDrawn = "";
+function drawSetup(j) {
+  clearTimeout(setupTimer);
+  const all = Object.entries(j), row = ([k, t]) => {
+    const act = (a, label, main) => `<button data-setup="${a}" data-name="${k}"${main ? ' class="primary"' : ""}>${label}</button>`;
+    const [text, button] = t.doing === "installing" ? ["Installing. This can take a few minutes.", ""]
+      : t.doing ? ["Signing in.", act("sign_in_again", "Open again") + act("cancel", "Cancel")]
+      : !t.installed ? ["Not installed", act("install", "Install " + t.name, 1)]
+      : !t.checked ? ["Checking...", ""]
+      : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + t.name, 1)]
+      : t.signed_in ? [`<b class="ok">Ready</b>`, ""] : ["Installed", act("sign_in", "Sign in")];
+    return `<div class="item"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
+      `${t.error ? `<br><b class="no">${esc(t.error)}</b>` : ""}</small></span>${button}</div>`;
+  };
+  const ready = all.every(([, t]) => t.signed_in && !t.doing && !t.error);
+  const html = all.map(row).join("");
+  if (html !== setupDrawn) { // redrawing under the mouse would lose a click
+    setupDrawn = html;
+    $("clis").innerHTML = ready ? `${list(all.map(([, t]) => esc(t.name)))}: <b class="ok">ready</b>` : html;
+    if ($("setupBig")) $("setupBig").innerHTML = ready ? "" : html;
+    document.querySelectorAll("[data-setup]").forEach(b => b.onclick = async () => {
+      const again = b.dataset.setup === "sign_in_again";
+      b.disabled = true;
+      setupDrawn = "";
+      try {
+        if (again) { await api("/api/setup", {name: b.dataset.name, action: "cancel"}); await new Promise(r => setTimeout(r, 4500)); }
+        drawSetup(await api("/api/setup", {name: b.dataset.name, action: again ? "sign_in" : b.dataset.setup}));
+      } catch (e) { alert(e.message); watchSetup(); }
+    });
+  }
+  setupTimer = setTimeout(watchSetup, all.some(([, t]) => t.doing || !t.checked) ? 1500 : 15000);
+}
+function watchSetup() { api("/api/setup").then(drawSetup, () => { clearTimeout(setupTimer); setupTimer = setTimeout(watchSetup, 15000); }); }
+if (!onPhone) watchSetup();
 
 // Phone access, on the computer only.
 let phoneTimer;

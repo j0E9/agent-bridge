@@ -27,16 +27,24 @@ from attach import image_type
 
 # "context" is how many tokens of the conversation are sent to the model at most.
 SERVICES = {
-    "ollama": {"name": "Ollama", "local": True, "url": "http://127.0.0.1:11434", "context": 16384},
-    "lmstudio": {"name": "LM Studio", "local": True, "url": "http://127.0.0.1:1234/v1", "context": 8192},
-    "openai": {"name": "OpenAI", "url": "https://api.openai.com/v1", "context": 128000},
+    "ollama": {"name": "Ollama", "local": True, "url": "http://127.0.0.1:11434", "context": 16384,
+               "get": "https://ollama.com/download"},
+    "lmstudio": {"name": "LM Studio", "local": True, "url": "http://127.0.0.1:1234/v1", "context": 8192,
+                 "get": "https://lmstudio.ai/download"},
+    "openai": {"name": "OpenAI", "url": "https://api.openai.com/v1", "context": 128000,
+               "get": "https://platform.openai.com/api-keys"},
     "gemini": {"name": "Google Gemini", "url": "https://generativelanguage.googleapis.com/v1beta/openai",
-               "context": 128000},
-    "openrouter": {"name": "OpenRouter", "url": "https://openrouter.ai/api/v1", "context": 128000},
-    "deepseek": {"name": "DeepSeek", "url": "https://api.deepseek.com/v1", "context": 64000},
-    "groq": {"name": "Groq", "url": "https://api.groq.com/openai/v1", "context": 64000},
-    "mistral": {"name": "Mistral", "url": "https://api.mistral.ai/v1", "context": 64000},
-    "xai": {"name": "xAI Grok", "url": "https://api.x.ai/v1", "context": 128000},
+               "context": 128000, "get": "https://aistudio.google.com/apikey"},
+    "openrouter": {"name": "OpenRouter", "url": "https://openrouter.ai/api/v1", "context": 128000,
+                   "get": "https://openrouter.ai/keys"},
+    "deepseek": {"name": "DeepSeek", "url": "https://api.deepseek.com/v1", "context": 64000,
+                 "get": "https://platform.deepseek.com/api_keys"},
+    "groq": {"name": "Groq", "url": "https://api.groq.com/openai/v1", "context": 64000,
+             "get": "https://console.groq.com/keys"},
+    "mistral": {"name": "Mistral", "url": "https://api.mistral.ai/v1", "context": 64000,
+                "get": "https://console.mistral.ai/api-keys"},
+    "xai": {"name": "xAI Grok", "url": "https://api.x.ai/v1", "context": 128000,
+            "get": "https://console.x.ai"},
     "custom": {"name": "Other (OpenAI-compatible)", "url": "", "context": 16384},
 }
 NUDGE = ("(From Agent Bridge, not from the user) You used no tool, so you haven't seen any file and nothing was changed. "

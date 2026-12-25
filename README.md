@@ -14,48 +14,27 @@ A small app on your own computer where a **team of AIs** work together, with one
 - The relay also stops when the **max hops** limit is reached (20 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
-It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). It needs only Python; phone access needs two small packages if you run from source.
+It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). From source it needs only Python; phone access needs two small packages if you run from source.
 
 ## Download
 
-Get the ready-made app from the [latest release](https://github.com/j0E9/agent-bridge/releases/latest):
+Get the installer from the [latest release](https://github.com/j0E9/agent-bridge/releases/latest). You don't need Python, Node.js or npm.
 
-- **Windows:** `agent-bridge-windows.exe`. Double-click it and the app opens in its own window. If Windows SmartScreen warns you, click **More info → Run anyway** (the app isn't code-signed).
-- **Mac:** `agent-bridge-macos`. In Terminal, run `chmod +x agent-bridge-macos`, then right-click it and choose **Open** the first time.
-- **Linux:** `agent-bridge-linux`. Run `chmod +x agent-bridge-linux`, then `./agent-bridge-linux`.
+- **Windows:** `agent-bridge-windows-setup.exe`. Double-click it. It needs no administrator. If Windows SmartScreen warns you, click **More info → Run anyway** (the app isn't code-signed).
+- **Mac (Apple silicon):** `agent-bridge-macos.dmg`. Open it and drag Agent Bridge to Applications. The app isn't signed by Apple, so the first time macOS stops it: open **System Settings → Privacy & Security** and click **Open Anyway**.
+- **Linux (Ubuntu, Debian, Mint):** `agent-bridge-linux.deb`. Double-click it, or run `sudo apt install ./agent-bridge-linux.deb`. The app opens in your browser; close its terminal window to stop it.
 - **Android phone:** `agent-bridge-android.apk`. It controls Agent Bridge on your computer; see [step 4](#4-use-it-from-your-phone).
 
-The download doesn't need Python. You still need the Claude and Codex command-line tools from step 1 below, without the Python step.
-
-Prefer running from source? Use the start files described in step 2.
+To run it without installing, use `agent-bridge-windows.exe`, `agent-bridge-macos` or `agent-bridge-linux` (on Mac and Linux, run `chmod +x` on it first).
 
 ## 1. One-time setup
 
-The app drives Claude and Codex through their command-line tools. Having only the desktop apps isn't enough, so install these once:
+1. Open Agent Bridge. If Claude Code or Codex is missing, it installs them by itself, with each maker's own installer. This happens once and takes a few minutes. To prevent it, set `auto_install` to `false` in the config file.
+2. Press **Sign in to Claude** and **Sign in to Codex**. Each opens a terminal window that runs the sign-in command, and your browser, where you sign in with your own account. Agent Bridge never sees your password. You can use only one of them if you like.
 
-1. **Python 3.9 or newer:** https://www.python.org/downloads/ (on Windows, tick *"Add Python to PATH"*).
-2. **Node.js (LTS):** https://nodejs.org
-3. Open a terminal (on Windows, *Command Prompt* or *PowerShell*) and install both tools:
+Other AIs: press **Add an AI**. For cloud services there is a link to the page where you sign in and get a key; for Ollama and LM Studio, a link to get the program.
 
-```bash
-npm install -g @anthropic-ai/claude-code
-```
-
-```bash
-npm install -g @openai/codex
-```
-
-4. Sign in to each one once. Both open a browser to log in with your existing account:
-
-```bash
-claude
-```
-
-(Type `/exit` once you're logged in.)
-
-```bash
-codex login
-```
+**Running from source** needs Python 3.9 or newer.
 
 ## 2. Start the app
 
@@ -182,6 +161,7 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 | `claude_effort`, `codex_effort` | `""` | Reasoning effort; lower answers faster |
 | `commands` | `"auto"` | `auto`: commands are checked by each tool's auto-reviewer. `blocked`: commands that need approval are refused |
 | `projects_folder` | `""` | Where **Start something new** makes its folders. The app saves your last choice here; empty means `Agent Bridge` in your home folder |
+| `auto_install` | `true` | Install Claude Code and Codex on the first start if they are missing |
 | `ais` | `{}` | The AIs you added. Change them in the app |
 | `phone_access` | `false` | Whether phone access is on. The app changes this for you |
 | `phone_port` | `8766` | Port for phones |
@@ -191,9 +171,9 @@ You can change the model, effort and commands settings in the app under **Speed*
 
 ## Troubleshooting
 
-- **"Claude CLI: not found"** or **"Codex CLI: not found":** the command isn't on your PATH. Close and reopen the terminal after installing, check that `claude --version` and `codex --version` work, then restart the app.
+- **Claude or Codex won't install:** press **Install** again; the reason is shown under its name. You can also install it yourself ([Claude Code](https://code.claude.com/docs/en/setup), [Codex](https://developers.openai.com/codex/cli)), then restart the app.
 - **"Can't reach 127.0.0.1:11434":** Ollama isn't running. Start it, then try again.
 - **A local model forgets things or ignores its tools:** raise its **Memory** if your computer has room, or use a larger model.
-- **"Not logged in":** run `claude` or `codex login` once in a terminal.
+- **"Not logged in":** press **Sign in** at the top left, or run `claude auth login` or `codex login` in a terminal.
 - **The phone can't reach the computer:** check that Agent Bridge is open and both are on the same Wi-Fi (not a guest network, which often blocks this). On Windows, allow Agent Bridge for private networks in the firewall settings. On mobile data or another Wi-Fi, the phone needs [your own relay](#use-the-phone-from-anywhere).
 - **Port already in use:** change `port` in the config file.
