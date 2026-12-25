@@ -178,13 +178,15 @@ REPLY_RULE = (
     "Write your reply for the user, who may not be a programmer: plain words, short sentences, about 250 words at "
     "most. Start with one sentence saying what works now or what you found. Then use only the headings that apply: "
     "'### What I built' (bullets: what each part does for the user, and its file), "
-    "'### How it works' (when you built or explain something with 3 or more connected parts or steps: a diagram in a "
-    "```mermaid code block, only 'flowchart TD' with at most 10 boxes and short plain labels, then 2 or 3 sentences "
-    "that walk through it), '### Checked' (what you ran and the result), '### Next'. "
+    "'### How it works' (only if the user needs it to understand or use the result: 2 or 3 sentences), "
+    "'### Checked' (what you ran and the result), '### Next'. "
     "Technical details that only {other} needs go last, under '### For {other}'. "
     "Give the full report once, when the work is finished. Until then write 1 to 3 sentences on progress, plus "
     "'### For {other}' if needed: no diagram and no repeated sections. "
-    "Skip the diagram for small changes and questions. "
+    "Most replies need no diagram. Add one only if the user asks for it, or if you built or explain software or a process "
+    "whose parts work together in a way that words alone don't make clear. Never add one for pictures, videos, PDFs, "
+    "documents or other files, for the steps you took, or for small changes, fixes and questions. A diagram is a ```mermaid "
+    "code block, only 'flowchart TD' with at most 10 boxes and short plain labels. "
     "Put any long document in a Markdown file in the project and give its path.")
 # Also sent with every message, so sessions started before this feature know it too.
 LIVE_RULE = ("You may get new messages while you work, from the user or {other}. Take them into account right away "
@@ -211,7 +213,7 @@ CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: rea
                     "If not, fix it or say exactly what is missing.")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
                 "If you agree, reply with the final summary for the user, in the format above: everything the team built, "
-                "how it works with a diagram if it has several parts, how to use it, and the links of the pull requests. If the "
+                "how to use it, and the links of the pull requests. If the "
                 "project is on GitHub, follow the Build rules for missing pull requests. Respect requests to skip pushing or pull requests. End with {done}. "
                 "If not, fix it or say exactly what is missing.")
 
@@ -259,8 +261,9 @@ How to work:
 3. Then write a short reply for the user, who may not be a programmer: first what works now or what you found, then which files you changed. Only say what you really did. {diagram}
 Decide small things yourself. {check}Only for a decision that is really the user's (money, deleting data, what the product should do), end your reply with the line {ask} and one short question.
 {done}"""
-PLAIN_DIAGRAM = ("If you built or explain something with 3 or more connected parts, add a small diagram in a ```mermaid "
-                 "code block (only 'flowchart TD', at most 10 boxes).")
+PLAIN_DIAGRAM = ("Add a diagram only if the user asks for one or can't understand how the software or process works without "
+                 "it, never for pictures, documents or small changes: a ```mermaid code block (only 'flowchart TD', at most "
+                 "10 boxes).")
 PLAIN_WORK = {"build": "Make the changes yourself with your tools. A change exists only if a tool made it.",
               "research": "This is research or an idea to develop, not programming. Give your own view, reasons, weak points and "
                           "improvements. You can't look things up on the web: say so when a fact needs checking, and never "
