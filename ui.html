@@ -138,6 +138,14 @@
   .file img { width:40px; height:40px; object-fit:cover; border-radius:5px; } .file button { padding:0 8px; font-size:16px; line-height:24px; min-height:28px; border:none; background:none; }
   .shot { padding:0; border-radius:8px; overflow:hidden; background:var(--bg); } .shot img { display:block; height:140px; min-width:60px; max-width:260px; object-fit:contain; }
   .dropping { outline:3px dashed var(--codex); outline-offset:-6px; }
+  .made { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-start; margin-top:10px; }
+  .made figure { margin:0; width:320px; max-width:100%; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--bg); }
+  .made .shot { width:100%; border:none; border-radius:0; } .made .shot img { width:100%; max-width:none; height:200px; }
+  .made video { display:block; width:100%; height:200px; background:#000; } .made audio { display:block; width:100%; padding:10px 10px 0; box-sizing:border-box; }
+  .made figcaption { display:flex; align-items:center; gap:8px; padding:8px 10px; font-size:13px; }
+  .made figcaption span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } .made .doc { order:1; } .made small { color:var(--muted); white-space:nowrap; }
+  .made figcaption button { padding:3px 10px; font-size:13px; }
+  .made .gone { padding:10px 10px 0; color:var(--muted); font-size:13px; }
   #picBox { width:auto; max-width:96vw; max-height:96vh; padding:8px; } #picBox img { display:block; max-width:calc(96vw - 18px); max-height:calc(96vh - 18px); }
   #goes { color:var(--muted); } #goes.bad { color:var(--err); }
   #bar, #shade { display:none; }
@@ -344,6 +352,7 @@ function esc(s) { return String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&
 function inline(s) {
   const codes = [];
   s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  s = s.replace(/!(?=\[[^\]\n]+\]\()/g, ""); // pictures the AIs made are shown below the reply
   s = s.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
   // A link to a file on the computer can't be opened from here: show its name.
   s = s.replace(/\[([^\]\n]+)\]\((?![a-z][a-z0-9+.-]+:)[^()\n]*\.\w+(?:[:#][\w-]+)?\)/gi, (_, name) => name.includes("\u0000") ? name : (codes.push(name), `\u0000${codes.length - 1}\u0000`));
@@ -643,6 +652,40 @@ const sentFiles = m => !m.files ? "" : `<div class="files">` + m.files.map(f => 
   ? `<button class="shot" title="${esc(f.name)}"><img src="/api/projects/${current}/files/${esc(f.id)}" alt="${esc(f.name)}"></button>`
   : `<div class="file">${fileChip(f)}</div>`).join("") + "</div>";
 
+// Files the AIs made. They stay in the project's folder; this shows them from there.
+const savesFiles = !onPhone || !/; wv\)/.test(navigator.userAgent) || /AgentBridge\/([2-9]|\d\d)/.test(navigator.userAgent);
+const madeUrl = (m, i) => `/api/projects/${current}/made/${m.n}/${i}/${encodeURIComponent(m.made[i].name)}`;
+const madeFiles = m => !m.made ? "" : `<div class="made">` + m.made.map((f, i) => {
+  const src = `${madeUrl(m, i)}?v=${Math.round(f.time * 1000)}`, name = esc(f.name);
+  const show = f.kind === "image" ? `<button type="button" class="shot" title="${name}"><img src="${src}" alt="${name}"></button>`
+    : f.kind === "video" ? `<video controls playsinline preload="metadata" src="${src}"></video>`
+    : f.kind === "audio" ? `<audio controls preload="metadata" src="${src}"></audio>` : "";
+  return `<figure data-i="${i}"${show ? "" : ` class="doc"`}>${show}<figcaption><span title="${esc(f.path)}">${name}</span><small>${kb(f.size)}</small>` +
+    (onPhone ? "" : `<button type="button" class="open">Open</button>`) + `<button type="button" class="save">Save</button></figcaption></figure>`;
+}).join("") + `</div>` + (m.made_more ? `<div class="cli">and ${m.made_more} more in the project folder</div>` : "");
+function wireMade(d, m) {
+  d.querySelectorAll(".made figure").forEach(box => {
+    const i = +box.dataset.i, media = box.querySelector("img, video, audio");
+    if (media) media.onerror = () => {
+      const gone = document.createElement("div");
+      gone.className = "gone"; gone.textContent = "Can't show this file here. It may have been moved or deleted.";
+      (media.closest(".shot") || media).replaceWith(gone);
+    };
+    const open = box.querySelector(".open"), project = current;
+    if (open) open.onclick = () => api(`/api/projects/${project}/open`, {n: m.n, i}).catch(e => alert(e.message));
+    box.querySelector(".save").onclick = async () => {
+      if (!savesFiles) return alert("Update the Agent Bridge app on this phone to save files.");
+      const url = madeUrl(m, i) + "?save";
+      // Ask for one byte first: a file that is gone would otherwise be "saved" as an error text.
+      const there = await fetch(url, {headers: {Range: "bytes=0-0"}}).then(r => r.ok, () => false);
+      if (!there) return alert("Couldn't save the file. It may have been moved or deleted.");
+      const a = document.createElement("a");
+      a.href = url; a.download = m.made[i].name;
+      document.body.append(a); a.click(); a.remove();
+    };
+  });
+}
+
 function renderMessage(m) {
   const d = document.createElement("div");
   const agent = isAI(m.from);
@@ -661,9 +704,10 @@ function renderMessage(m) {
     (m.changed ? ` <span class="chip" title="${esc(m.changed.join("\n") || "It changed nothing with its tools, whatever the text says")}">${m.changed.length ? `changed ${m.changed.length === 1 ? esc(m.changed[0].split("/").pop()) : m.changed.length + " files"}` : "no files changed"}</span>` : "") +
     (done && m.to !== "user" ? ` <span class="chip" title="A teammate checks it before it counts as final">asks for a check</span>` : "") + (ask ? ` <span class="chip ask">needs your answer</span>` : "") +
     `<button class="copy" title="Copy this message">Copy</button></div>` +
-    `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>` + sentFiles(m);
+    `<div class="body${agent ? " md" : ""}">${agent ? replyHtml(text) : esc(text)}</div>` + sentFiles(m) + madeFiles(m);
+  wireMade(d, m);
   d.querySelectorAll(".shot").forEach(b => b.onclick = () => {
-    $("picBox").firstChild.src = b.firstChild.src + "?full"; $("picBox").firstChild.alt = b.firstChild.alt; $("picBox").showModal();
+    $("picBox").firstChild.src = b.firstChild.src + (b.closest(".made") ? "" : "?full"); $("picBox").firstChild.alt = b.firstChild.alt; $("picBox").showModal();
   });
   copyButton(d.querySelector(".copy"), m);
   if (text.replace(/```mermaid[\s\S]*?```/g, "").length > LONG && !ask) {

@@ -11,6 +11,7 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -113,6 +114,13 @@ final class Computer {
         });
     }
 
+    /** Copies a file of the paired computer to out. */
+    void download(String address, String path, OutputStream out) throws IOException {
+        Reply r = request(address, path, null, fingerprint(), token(), out);
+        if (r.status == 404) throw new IOException("The file is no longer on the computer.");
+        if (r.status != 200) throw new IOException("Error " + r.status);
+    }
+
     /** address: where to connect. entry: how it's written in the list of addresses. */
     private interface Try { String at(String address, String entry) throws IOException; }
 
@@ -164,6 +172,12 @@ final class Computer {
 
     /** pin: the only certificate to accept, or null to accept any and report which one it was. */
     private static Reply request(String address, String path, String json, String pin, String token) throws IOException {
+        return request(address, path, json, pin, token, null);
+    }
+
+    /** into: where a good answer goes instead of reply.body; it can be large. */
+    private static Reply request(String address, String path, String json, String pin, String token, OutputStream into)
+            throws IOException {
         Reply reply = new Reply();
         X509TrustManager trust = new X509TrustManager() {
             @Override public void checkClientTrusted(X509Certificate[] chain, String type) throws CertificateException {
@@ -186,7 +200,7 @@ final class Computer {
         }
         c.setHostnameVerifier((host, session) -> true); // the certificate itself is checked, which is stricter
         c.setConnectTimeout(4000);
-        c.setReadTimeout(8000);
+        c.setReadTimeout(into == null ? 8000 : 30000);
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Connection", "close");
         if (token != null) c.setRequestProperty("Cookie", COOKIE + "=" + token);
@@ -198,6 +212,11 @@ final class Computer {
             }
             reply.status = c.getResponseCode();
             InputStream in = reply.status < 400 ? c.getInputStream() : c.getErrorStream();
+            if (into != null && reply.status == 200) {
+                byte[] piece = new byte[65536];
+                for (int n; (n = in.read(piece)) > 0; ) into.write(piece, 0, n);
+                return reply;
+            }
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] part = new byte[4096];
             for (int n; in != null && out.size() < 100_000 && (n = in.read(part)) > 0; ) out.write(part, 0, n);
