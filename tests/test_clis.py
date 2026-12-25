@@ -96,12 +96,16 @@ class Clis(unittest.TestCase):
     def test_sign_in_runs_the_command_in_a_terminal(self):
         for name in clis.TOOLS:
             fake(name)
+            if not WINDOWS:  # a stand-in terminal: a test computer has no desktop
+                (BIN / "xterm").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+                (BIN / "xterm").chmod(0o755)
             cmd, how = clis.terminal_command(name, shutil.which(name), HOME)
             if WINDOWS:
                 self.assertEqual(how, {"creationflags": subprocess.CREATE_NEW_CONSOLE})
                 run = lambda *a: subprocess.run(cmd, creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL, timeout=30)
-            else:  # only the script: a test computer has no desktop
-                run = lambda *a: subprocess.run([str(HOME / f"sign-in-{name}.command")], stdin=subprocess.DEVNULL, timeout=30)
+            else:
+                script = [str(HOME / f"sign-in-{name}.command")]
+                run = lambda *a: subprocess.run(script if sys.platform == "darwin" else cmd, stdin=subprocess.DEVNULL, timeout=30)
             run()
             self.assertTrue((BIN / f"{name}.in").exists())
 
