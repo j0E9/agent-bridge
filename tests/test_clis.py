@@ -73,6 +73,12 @@ class Clis(unittest.TestCase):
         self.assertEqual((t["installed"], t["signed_in"], t["error"]), (True, False, ""))
         self.assertEqual(d.call_args[0][0], "https://chatgpt.com/codex/install" + (".ps1" if WINDOWS else ".sh"))
 
+    @unittest.skipUnless(WINDOWS, "only Windows has two kinds of tar")
+    def test_uses_the_tar_of_windows(self):
+        BIN.mkdir(parents=True)
+        (BIN / "tar.exe").write_bytes(b"")  # such as Git's
+        self.assertNotIn(str(BIN).lower(), shutil.which("tar", path=clis.install_env()["PATH"]).lower())
+
     def test_says_why_installing_failed(self):
         script = b"Write-Host 'No room left'; exit 3" if WINDOWS else b"echo No room left; exit 3"
         with mock.patch.object(clis, "download", return_value=script):

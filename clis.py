@@ -59,6 +59,14 @@ def clean_env():
     return env
 
 
+def install_env():
+    env = {**clean_env(), "CODEX_NON_INTERACTIVE": "1"}
+    if WINDOWS:  # Codex's script needs Windows' own tar; the one that comes with Git can't read C:\\ paths
+        system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+        env["PATH"] = system + os.pathsep + env.get("PATH", "")
+    return env
+
+
 def hidden():
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 
@@ -179,7 +187,7 @@ class Setup:
             script.write_bytes((b"\xef\xbb\xbf" if WINDOWS and not data.startswith(b"\xef\xbb\xbf") else b"") + data)
             proc = subprocess.Popen(install_command(name, script), cwd=tmp, stdin=subprocess.DEVNULL,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                                    errors="replace", env={**clean_env(), "CODEX_NON_INTERACTIVE": "1"},
+                                    errors="replace", env=install_env(),
                                     **(hidden() if WINDOWS else {"start_new_session": True}))
             timer = threading.Timer(INSTALL_MINUTES * 60, proc.kill)
             timer.start()
