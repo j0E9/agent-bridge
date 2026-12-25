@@ -14,7 +14,7 @@ A small app on your own computer where a **team of AIs** work together, with one
 - The relay also stops when the **max hops** limit is reached (20 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
-It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). From source it needs only Python; phone access needs two small packages if you run from source.
+It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). The installer brings everything the app needs, and the app installs Claude Code and Codex for you.
 
 ## Download
 
@@ -34,15 +34,24 @@ To run it without installing, use `agent-bridge-windows.exe`, `agent-bridge-maco
 
 Other AIs: press **Add an AI**. For cloud services there is a link to the page where you sign in and get a key; for Ollama and LM Studio, a link to get the program.
 
-**Running from source** needs Python 3.9 or newer.
-
 ## 2. Start the app
+
+Open **Agent Bridge** from the Start menu (Windows), Applications (Mac) or your app list (Linux).
+
+- **To update,** download the new installer and run it. Close Agent Bridge first. Your projects, chats and sign-ins stay.
+- **To remove it,** uninstall it like any other app. Your projects and chats stay in `~/.agent-bridge/`, and Claude Code and Codex stay installed.
+
+### Run it from source
+
+This needs Python 3.9 or newer. Download this repository, then:
 
 - **Windows:** double-click `start-windows.bat`
 - **Mac:** double-click `start-mac.command`. If macOS blocks it, right-click it and choose **Open**.
 - **Linux:** run `./start-linux.sh`
 
 The app opens in its own window if `pywebview` is installed (`pip install pywebview`); otherwise your browser opens at **http://127.0.0.1:8765**. Keep the terminal window open while you use the app.
+
+### Good to know
 
 - `--browser` always uses the browser.
 - `--no-browser` runs only the server, for example on another machine.
@@ -77,7 +86,7 @@ If an AI asked you a question, a message without a name answers it. The line nex
 
 1. On the computer, click **Add an AI** under **AIs** and pick a service:
    - **On this computer (free, private):** [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai). Start it first; the app then lists the models you have.
-   - **Cloud:** OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, or any other service with an "OpenAI-compatible" address. You need an API key from that service, and it may charge you.
+   - **Cloud:** OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, or any other service with an "OpenAI-compatible" address. You need an API key from that service: click the **Sign in to ... to get a key** link, make a key there and paste it. The service may charge you.
    - **Another Claude or Codex** with a different model, using the sign-in you already have.
 2. Choose what it may do: read files, change files, or also run commands.
 3. Click **Team** at the top of a project to choose who takes part. New AIs join the open project by themselves.
@@ -137,7 +146,7 @@ Your phone can't call your computer directly from another network. So both call 
 - **Attach pictures and files** with **Attach files**, by pasting a picture, or by dropping files on the window. A message can have 10 files of up to 25 MB each. Claude and Codex open them on your computer. Other AIs get pictures and text files in the message; one that can't see pictures is told to ask a teammate. The files are kept in `~/.agent-bridge/files/`, not in your project. On a phone this needs version 1.11.0 or newer of the phone app.
 - **Get pictures, videos, PDFs and other files.** Ask for one in Build or Research mode. The team saves it in the project folder and it shows up in the chat: pictures, videos and sound play right there, and every file has **Open** and **Save**. Codex can create pictures from a description; Claude and Codex make PDFs, documents and simple videos (moving text, slides, charts) with the tools on your computer. Realistic AI video needs a separate service. The chat shows the file as it is now, so an old message shows the new version if the team changes the file. Saving on a phone needs version 1.12.0 or newer of the phone app.
 - **Finished work becomes a pull request.** In **Build together**, when the project is on GitHub, the AIs put their work on a branch, send it to GitHub, open a pull request and give you the link. They don't merge it unless you ask. Write "no pull request" if you don't want one.
-- **Pull requests** (at the top of a project) lists the project's newest pull requests on GitHub, each with a **Created by** tag: Claude, Codex, another AI, you or someone else. The app notes when an AI opens one. For older ones it goes by the signature in the text, so one that an AI opened without a signature shows your name. It needs GitHub's `gh` tool, signed in.
+- **Pull requests** (at the top of a project) lists the project's newest pull requests on GitHub, each with a **Created by** tag: Claude, Codex, another AI, you or someone else. The app notes when an AI opens one. For older ones it goes by the signature in the text, so one that an AI opened without a signature shows your name. It needs GitHub's [`gh` tool](https://cli.github.com), which Agent Bridge doesn't install: get it there, then run `gh auth login` once in a terminal.
 - **Replies are written for you, not for programmers.** They start with the result, then say what was built, how it works and what was checked. Details meant for the other AI are folded away, and long reports go in a Markdown file in the project.
 - **Diagrams:** when you ask for one, or when software or a process is hard to understand without it, the AI adds a flowchart (`mermaid` syntax) and the app draws it. Anything the app can't draw is shown as text.
 - **Every hop uses your Claude, Codex or cloud usage.** Local models are free. Lower the hop limit if you want to keep usage down.

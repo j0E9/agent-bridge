@@ -61,7 +61,7 @@ def clean_env():
 
 def install_env():
     env = {**clean_env(), "CODEX_NON_INTERACTIVE": "1"}
-    if WINDOWS:  # Codex's script needs Windows' own tar; the one that comes with Git can't read C:\\ paths
+    if WINDOWS:  # Codex's script needs Windows' own tar; the one that comes with Git can't read C: paths
         system = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
         env["PATH"] = system + os.pathsep + env.get("PATH", "")
     return env
