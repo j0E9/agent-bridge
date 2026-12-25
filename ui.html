@@ -269,6 +269,13 @@
   <div id="teamList" class="team"></div>
   <div class="row"><button class="primary" id="teamSave" value="save">Save</button><button value="cancel">Cancel</button></div>
 </form></dialog>
+<dialog id="accountBox">
+  <h3 id="accountTitle"></h3>
+  <p id="accountNow"></p>
+  <p class="cli" id="accountNote"></p>
+  <div class="row"><button type="button" class="primary" data-account="change">Change account</button><button type="button" data-account="sign_out">Sign out</button><button type="button" id="accountCancel">Cancel</button></div>
+  <div class="cli"><b class="no" id="accountErr"></b></div>
+</dialog>
 <dialog id="aiBox"><form id="aiForm">
   <h3 id="aiTitle">Add an AI</h3>
   <label>Service <select id="aiService"></select></label>
@@ -1261,11 +1268,12 @@ function drawSetup(j) {
   const all = Object.entries(j), row = ([k, t]) => {
     const act = (a, label, main) => `<button data-setup="${a}" data-name="${k}"${main ? ' class="primary"' : ""}>${label}</button>`;
     const [text, button] = t.doing === "installing" ? ["Installing. This can take a few minutes.", ""]
+      : t.doing === "signing out" ? ["Signing out...", ""]
       : t.doing ? ["Signing in.", act("sign_in_again", "Open again") + act("cancel", "Cancel")]
       : !t.installed ? ["Not installed", act("install", "Install " + t.name, 1)]
       : !t.checked ? ["Checking...", ""]
       : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + t.name, 1)]
-      : t.signed_in ? [`<b class="ok">Ready</b>`, ""] : ["Installed", act("sign_in", "Sign in")];
+      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
     return `<div class="item${t.note || t.error ? " wide" : ""}"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
       `${t.error ? `<br><b class="no">${esc(t.error)}</b>` : ""}</small></span>${button}</div>`;
   };
@@ -1273,9 +1281,10 @@ function drawSetup(j) {
   const html = all.map(row).join("");
   if (html !== setupDrawn) { // redrawing under the mouse would lose a click
     setupDrawn = html;
-    $("clis").innerHTML = ready ? `${list(all.map(([, t]) => esc(t.name)))}: <b class="ok">ready</b>` : html;
+    $("clis").innerHTML = html;
     if ($("setupBig")) $("setupBig").innerHTML = ready ? "" : html;
     document.querySelectorAll("[data-setup]").forEach(b => b.onclick = async () => {
+      if (b.dataset.setup === "account") return openAccount(b.dataset.name, j[b.dataset.name]);
       const again = b.dataset.setup === "sign_in_again";
       b.disabled = true;
       setupDrawn = "";
@@ -1287,6 +1296,22 @@ function drawSetup(j) {
   }
   setupTimer = setTimeout(watchSetup, all.some(([, t]) => t.doing || !t.checked) ? 1500 : 15000);
 }
+let accountOf = "";
+function openAccount(k, t) {
+  accountOf = k;
+  const site = {claude: "Claude", codex: "ChatGPT"}[k];
+  $("accountTitle").textContent = t.name + " account";
+  $("accountNow").textContent = t.account ? "Signed in as " + t.account : "Signed in";
+  $("accountNote").textContent = `If your browser is still signed in to ${site} with the old account, sign out there first. ` +
+    `This changes the account for ${t.name} on this whole computer, also outside Agent Bridge. Your projects and chats stay.`;
+  $("accountErr").textContent = "";
+  $("accountBox").showModal();
+}
+$("accountCancel").onclick = () => $("accountBox").close();
+document.querySelectorAll("[data-account]").forEach(b => b.onclick = async () => {
+  try { drawSetup(await api("/api/setup", {name: accountOf, action: b.dataset.account})); $("accountBox").close(); }
+  catch (e) { $("accountErr").textContent = e.message; }
+});
 function watchSetup() { api("/api/setup").then(drawSetup, () => { clearTimeout(setupTimer); setupTimer = setTimeout(watchSetup, 15000); }); }
 if (!onPhone) watchSetup();
 

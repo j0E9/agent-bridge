@@ -28,8 +28,12 @@ def fake(name, folder=BIN):
     script.write_text(f"""import json, pathlib, sys
 a, mark = sys.argv[1:], pathlib.Path(__file__).with_name("{name}.in")
 if a == ["--version"]: print("1.0")
-elif a in (["auth", "login"], ["login"]): mark.touch()
-elif a == ["auth", "status"]: print(json.dumps({{"loggedIn": mark.exists()}})); sys.exit(not mark.exists())
+elif a in (["auth", "login"], ["login"]): mark.write_text((mark.parent / "next").read_text() if (mark.parent / "next").exists() else "")
+elif a in (["auth", "logout"], ["logout"]): mark.unlink()
+elif a == ["app-server"]:
+    for line in sys.stdin:
+        if json.loads(line).get("id") == 2: print(json.dumps({{"id": 2, "result": {{"account": {{"email": mark.read_text()}}}}}}), flush=True)
+elif a == ["auth", "status"]: print(json.dumps({{"loggedIn": mark.exists(), "email": mark.exists() and mark.read_text()}})); sys.exit(not mark.exists())
 elif a == ["login", "status"]: print("Logged in using ChatGPT" if mark.exists() else "Not logged in"); sys.exit(not mark.exists())
 """, encoding="utf-8")
     if WINDOWS:
@@ -127,6 +131,50 @@ class Clis(unittest.TestCase):
             self.assertTrue(wait(self.s, "claude")["signed_in"])
         self.s.sign_in("codex")
         self.assertIn("Install Codex first", wait(self.s, "codex")["error"])
+
+    def test_changes_the_account_and_signs_out(self):
+        def window(name, exe, folder):  # signs in without opening a window
+            after = f"import subprocess, pathlib; subprocess.run({[exe, *clis.TOOLS[name]['login']]!r}, shell={WINDOWS}); " \
+                    f"pathlib.Path({str(clis.done_file(name, folder))!r}).touch()"
+            return [sys.executable, "-c", after], {}
+        with mock.patch.object(clis, "terminal_command", window), mock.patch.object(clis.time, "sleep", lambda s, z=time.sleep: z(0.05)):
+            for name in clis.TOOLS:
+                fake(name)
+                (BIN / f"{name}.in").write_text("old@example.com")
+                self.s.check(name)
+                self.assertEqual(self.s.status()[name]["account"], "old@example.com")
+                (BIN / "next").write_text("new@example.com")
+                self.s.change_account(name)
+                t = wait(self.s, name)
+                self.assertEqual((t["account"], t["error"]), ("new@example.com", ""))
+                self.s.change_account(name)  # the browser picked the same account
+                self.assertIn("still new@example.com", wait(self.s, name)["error"])
+                self.s.sign_out(name)
+                t = wait(self.s, name)
+                self.assertEqual((t["signed_in"], t["account"], t["error"]), (False, "", ""))
+
+    def test_no_change_while_that_ai_works(self):
+        from http.client import HTTPConnection
+        from http.server import ThreadingHTTPServer
+        import threading
+        server = ThreadingHTTPServer(("127.0.0.1", 0), b.Handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+
+        def ask(name, action):
+            c = HTTPConnection("127.0.0.1", server.server_address[1], timeout=20)
+            c.request("POST", "/api/setup", json.dumps({"name": name, "action": action}))
+            r = c.getresponse()
+            r.read()
+            c.close()
+            return r.status
+        s = mock.Mock(**{"status.return_value": {}})
+        working = mock.Mock(lanes={"claude": mock.Mock(busy=True), "codex": mock.Mock(busy=False)})
+        with mock.patch.object(b, "SETUP", s), mock.patch.dict(b.WORKERS, {"p": working}):
+            self.assertEqual([ask("claude", "sign_out"), ask("claude", "change"), ask("codex", "sign_out")], [409, 409, 200])
+        s.sign_out.assert_called_once_with("codex")
+        s.change_account.assert_not_called()
 
     def test_installs_by_itself_only_once(self):
         fake("claude")
