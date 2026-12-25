@@ -22,19 +22,22 @@ jobs:
             # Its own window (Edge WebView2, part of Windows 10/11), no console window.
             extra: --windowed --icon assets/icon.ico
             pip: pywebview
-          - os: macos-latest
+            installer: agent-bridge-windows-setup.exe
+          - os: macos-15 # macos-latest was out of free computers
             asset: agent-bridge-macos
             built: dist/agent-bridge
             sep: ":"
             extra: ""
-            pip: pywebview
-          - os: ubuntu-latest
+            pip: pywebview pillow
+            installer: agent-bridge-macos.dmg
+          - os: ubuntu-22.04 # so it also runs on older systems
             asset: agent-bridge-linux
             built: dist/agent-bridge
             sep: ":"
             # pywebview needs GTK or Qt on Linux; the Linux build opens in the browser.
             extra: ""
             pip: ""
+            installer: agent-bridge-linux.deb
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -50,6 +53,7 @@ jobs:
           python tests/test_pulls.py
           python tests/test_attach.py
           python tests/test_made.py
+          python tests/test_clis.py
           pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test
@@ -64,10 +68,49 @@ jobs:
           curl -fs -d '{"action":"connect"}' http://127.0.0.1:8765/api/phone -o phone.json
           grep -q '"qr"' phone.json || { cat phone.json; exit 1; }
           test "$(curl -sk -o /dev/null -w '%{http_code}' https://127.0.0.1:8766/)" = 401
+          curl -fs -d '{}' http://127.0.0.1:8765/api/quit
+      - name: Windows installer
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress }
+          & $iscc "/DVersion=$((Get-Content VERSION).Trim())" installer\windows.iss
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process -Wait .\agent-bridge-windows-setup.exe '/VERYSILENT /SUPPRESSMSGBOXES /TASKS=desktopicon'
+          $app = "$env:LOCALAPPDATA\Programs\Agent Bridge\Agent Bridge.exe"
+          foreach ($f in $app, "$([Environment]::GetFolderPath('Programs'))\Agent Bridge.lnk", "$([Environment]::GetFolderPath('Desktop'))\Agent Bridge.lnk") {
+            if (-not (Test-Path $f)) { throw "Not installed: $f" }
+          }
+          "APP=$app" >> $env:GITHUB_ENV
+      - name: Mac installer
+        if: runner.os == 'macOS'
+        run: |
+          bash installer/mac.sh
+          hdiutil attach agent-bridge-macos.dmg -mountpoint /tmp/dmg
+          cp -R "/tmp/dmg/Agent Bridge.app" /Applications/
+          codesign --verify --deep "/Applications/Agent Bridge.app"
+          echo "APP=/Applications/Agent Bridge.app/Contents/MacOS/Agent Bridge" >> "$GITHUB_ENV"
+      - name: Linux installer
+        if: runner.os == 'Linux'
+        run: |
+          bash installer/linux.sh
+          sudo apt-get install -y ./agent-bridge-linux.deb
+          echo "APP=/usr/bin/agent-bridge" >> "$GITHUB_ENV"
+      - name: The installed app starts
+        shell: bash
+        run: |
+          "$APP" --no-browser &
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:8765/api/setup && break; sleep 1; done
+          curl -fs http://127.0.0.1:8765/api/setup
+          # The makers' own servers must not be able to stop a release, so this runs only when started by hand.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then python tests/fresh_computer.py; fi
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          path: |
+            ${{ matrix.asset }}
+            ${{ matrix.installer }}
 
   android:
     runs-on: ubuntu-latest
@@ -100,7 +143,8 @@ jobs:
   release:
     # Publishes the built files to the release named after VERSION (or the pushed v* tag),
     # creating the release if needed. Builds that fail are skipped, not fatal.
-    if: ${{ !cancelled() }}
+    # Started by hand on another branch, it only builds and tests.
+    if: ${{ !cancelled() && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')) }}
     needs: [build, android]
     runs-on: ubuntu-latest
     steps:
@@ -126,10 +170,12 @@ jobs:
           files: release-files/*
           fail_on_unmatched_files: false
           body: |
-            Download the file for your system:
-            - **Windows:** `agent-bridge-windows.exe`
-            - **Mac:** `agent-bridge-macos`
-            - **Linux:** `agent-bridge-linux`
+            Download the installer for your system:
+            - **Windows:** `agent-bridge-windows-setup.exe`
+            - **Mac (Apple silicon):** `agent-bridge-macos.dmg`
+            - **Linux (Ubuntu, Debian, Mint):** `agent-bridge-linux.deb`
             - **Android phone:** `agent-bridge-android.apk` (controls Agent Bridge on your computer)
 
-            You still need the `claude` and `codex` command-line tools. See the README for setup.
+            Agent Bridge installs Claude Code and Codex by itself. Then press the two **Sign in** buttons.
+
+            Without installing: `agent-bridge-windows.exe`, `agent-bridge-macos` or `agent-bridge-linux`.

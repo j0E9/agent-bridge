@@ -31,6 +31,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 import anywhere
 import attach
+import clis
 import keys
 import llm
 import made
@@ -86,6 +87,9 @@ DEFAULT_CONFIG = {
     "phone_relay": "",
     # Where "Start something new" makes its folders. Empty: "Agent Bridge" in your home folder.
     "projects_folder": "",
+    # Install Claude Code and Codex by itself, once, if they are missing. See clis.py.
+    "auto_install": True,
+    "auto_installed": [],
     # The AIs you added in the app, by id. Their keys are kept apart, see keys.py.
     "ais": {},
 }
@@ -472,8 +476,8 @@ def find_cli(name):
     path = shutil.which(name)
     if not path:
         raise RuntimeError(
-            f"The `{name}` command was not found. Install it and make sure it works in a terminal "
-            f"(see README.md), then restart Agent Bridge."
+            f"{CLIS.get(name, name)} isn't installed yet. On the computer, press Install {CLIS.get(name, name)} "
+            f"at the top left of Agent Bridge."
         )
     return path
 
@@ -1112,7 +1116,9 @@ class Lane:
                 if job["holder"].get("stopped"):
                     self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
                 else:
-                    self.say("user", f"Error: {e}", "error", sender="bridge")
+                    kind = spec_of(self.agent)["kind"]
+                    help_ = SETUP.refused(kind, str(e)) if kind in CLIS else ""
+                    self.say("user", f"Error: {e}{help_}", "error", sender="bridge")
             finally:
                 self.worker.end()  # before the page sees that the work is over
                 with self.lock:
@@ -1566,7 +1572,8 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"projects": list_projects(),
                             "clis": {k: bool(shutil.which(k)) for k in CLIS},
                             "ais": public_ais(),
-                            "services": {k: {"name": v["name"], "url": v["url"], "local": v.get("local", False)}
+                            "services": {k: {"name": v["name"], "url": v["url"], "local": v.get("local", False),
+                                             "get": v.get("get", "")}
                                          for k, v in llm.SERVICES.items()},
                             "settings": {k: CONFIG.get(k, "") for k in SETTING_KEYS},
                             "efforts": EFFORTS,
@@ -1574,6 +1581,8 @@ class Handler(BaseHTTPRequestHandler):
                             "version": VERSION})
         elif path == "/api/phone":
             self.send_json(PHONE.status())
+        elif path == "/api/setup":
+            self.send_json(SETUP.status())
         elif path.startswith("/api/projects/"):
             pid, *more = path.split("/")[3:]
             p = read_project(pid)
@@ -1708,6 +1717,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json(change_ais(data))
             except (ValueError, llm.ServiceError) as e:
                 return self.send_json({"error": str(e)}, 400)
+
+        if parts == ["api", "setup"]:
+            name, action = data.get("name"), data.get("action")
+            act = {"install": SETUP.install, "sign_in": SETUP.sign_in, "cancel": SETUP.cancel, "check": SETUP.check}.get(action)
+            if not isinstance(name, str) or name not in CLIS or not act:
+                return self.send_json({"error": "bad request"}, 400)
+            act(name)
+            return self.send_json(SETUP.status())
 
         if parts == ["api", "phone"]:
             action = data.get("action")
@@ -1866,7 +1883,7 @@ class PhoneHandler(Handler):
 
     def let_in(self):
         path = urlparse(self.path).path.rstrip("/")
-        blocked = "/" + path.strip("/") in ("/api/phone", "/api/quit", "/api/ais")
+        blocked = "/" + path.strip("/") in ("/api/phone", "/api/quit", "/api/ais", "/api/setup")
         signed_in = PHONE.serves(self.server) and PHONE.signed_in(self.headers.get("Cookie"))
         if signed_in and not blocked:
             return True
@@ -1897,6 +1914,25 @@ class PhoneHandler(Handler):
             return self.refuse(403, "The code is wrong or no longer valid.")
         if self.let_in():
             super().do_POST()
+
+
+clis.add_folders()
+SETUP = clis.Setup(HOME)
+
+
+def set_up_ais():
+    """On the first start, install the AIs that are missing. Only once each: someone who removes one
+    or can't use it isn't asked again, and the Install button stays."""
+    SETUP.check_all()
+    if not CONFIG["auto_install"]:
+        return
+    done = [k for k in CONFIG["auto_installed"] if k in CLIS]
+    new = [k for k in CLIS if k not in done]
+    if new:
+        save_config({"auto_installed": done + new})
+    for k in new:
+        if not shutil.which(k):
+            SETUP.install(k)
 
 
 PHONE = phone.PhoneAccess(HOME, Server, CONFIG["phone_host"], int(CONFIG["phone_port"]),
@@ -2022,9 +2058,10 @@ def main():
         PHONE.start(PhoneHandler)
     url = f"http://{host}:{port}"
     print(f"Agent Bridge is running at {url}  (data in {HOME})")
-    for k in CLIS:
-        if not shutil.which(k):
-            print(f"Note: `{k}` command not found yet. See README.md to install it.")
+    if headless:
+        SETUP.check_all()
+    else:
+        set_up_ais()
 
     if window:
         threading.Thread(target=server.serve_forever, daemon=True).start()
