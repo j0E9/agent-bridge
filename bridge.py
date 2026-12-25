@@ -1720,9 +1720,15 @@ class Handler(BaseHTTPRequestHandler):
 
         if parts == ["api", "setup"]:
             name, action = data.get("name"), data.get("action")
-            act = {"install": SETUP.install, "sign_in": SETUP.sign_in, "cancel": SETUP.cancel, "check": SETUP.check}.get(action)
+            act = {"install": SETUP.install, "sign_in": SETUP.sign_in, "cancel": SETUP.cancel, "check": SETUP.check,
+                   "change": SETUP.change_account, "sign_out": SETUP.sign_out}.get(action)
             if not isinstance(name, str) or name not in CLIS or not act:
                 return self.send_json({"error": "bad request"}, 400)
+            if action in ("change", "sign_out"):
+                busy = [AGENTS[a] for w in list(WORKERS.values()) for a, lane in list(w.lanes.items())
+                        if lane.busy and spec_of(a)["kind"] == name]
+                if busy:
+                    return self.send_json({"error": f"{busy[0]} is working. Wait until it's done, or press Stop first."}, 409)
             act(name)
             return self.send_json(SETUP.status())
 

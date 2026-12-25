@@ -32,7 +32,9 @@ To run it without installing, use `agent-bridge-windows.exe`, `agent-bridge-maco
 1. Open Agent Bridge. If Claude Code or Codex is missing, it installs them by itself, with each maker's own installer. This happens once and takes a few minutes. To prevent it, set `auto_install` to `false` in the config file.
 2. Press **Sign in to Claude** and **Sign in to Codex**. Each opens a terminal window that runs the sign-in command, and your browser, where you sign in with your own account. Agent Bridge never sees your password. You can use only one of them if you like.
 
-Other AIs: press **Add an AI**. For cloud services there is a link to the page where you sign in and get a key; for Ollama and LM Studio, a link to get the program.
+**To change the account,** press **Account** next to Claude or Codex, then **Change account**. The same sign-in window opens, where you sign in with the other account. If your browser is still signed in with the old account, sign out on the Claude or ChatGPT website first. **Sign out** is there too, for when you stop using a computer. Both wait until that AI isn't working, and they change the account for the whole computer, not only for Agent Bridge.
+
+Other AIs: press **Add an AI**. To change a key later, press **Edit** next to the AI. For cloud services there is a link to the page where you sign in and get a key; for Ollama and LM Studio, a link to get the program.
 
 ## 2. Start the app
 

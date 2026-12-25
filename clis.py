@@ -22,10 +22,10 @@ import llm
 
 WINDOWS = sys.platform == "win32"
 TOOLS = {
-    "claude": {"name": "Claude", "script": "https://claude.ai/install", "shell": "bash",
-               "login": ["auth", "login"], "status": ["auth", "status"]},
-    "codex": {"name": "Codex", "script": "https://chatgpt.com/codex/install", "shell": "sh",
-              "login": ["login"], "status": ["login", "status"]},
+    "claude": {"name": "Claude", "site": "Claude", "script": "https://claude.ai/install", "shell": "bash",
+               "login": ["auth", "login"], "status": ["auth", "status"], "logout": ["auth", "logout"]},
+    "codex": {"name": "Codex", "site": "ChatGPT", "script": "https://chatgpt.com/codex/install", "shell": "sh",
+              "login": ["login"], "status": ["login", "status"], "logout": ["logout"]},
 }
 INSTALL_MINUTES = 20
 SIGN_IN_MINUTES = 15
@@ -71,20 +71,71 @@ def hidden():
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 
 
+def run(cmd, timeout=40):
+    return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
+                          errors="replace", timeout=timeout, env=clean_env(), **hidden())
+
+
 def signed_in(name, exe):
-    """True or False, or None if the command can't tell."""
+    """Whether it's signed in (None if the command can't tell), and the account's email if it says so."""
     try:
-        r = subprocess.run([exe, *TOOLS[name]["status"]], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=40, env=clean_env(), **hidden())
+        r = run([exe, *TOOLS[name]["status"]])
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, ""
     if name == "claude":
         try:
-            return bool(json.loads(r.stdout)["loggedIn"])
+            said = json.loads(r.stdout)
+            return bool(said["loggedIn"]), str(said.get("email") or "") if said["loggedIn"] else ""
         except (ValueError, KeyError, TypeError):
-            return None
+            return None, ""
     said = (r.stdout + r.stderr).lower()
-    return False if "not logged in" in said else True if r.returncode == 0 and "logged in" in said else None
+    if "not logged in" in said:
+        return False, ""
+    return (True, codex_account(exe)) if r.returncode == 0 and "logged in" in said else (None, "")
+
+
+def codex_account(exe):
+    """`codex login status` doesn't say whose account it is, but its app server does."""
+    proc = None
+    try:
+        proc = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, encoding="utf-8", errors="replace", env=clean_env(), **hidden())
+        timer = threading.Timer(20, stop, (proc,))
+        timer.start()
+        try:
+            for m in ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent_bridge", "version": "1"}}},
+                      {"method": "initialized"}, {"id": 2, "method": "account/read", "params": {"refreshToken": False}}):
+                proc.stdin.write(json.dumps(m) + "\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                said = json.loads(line)
+                if said.get("id") == 2:
+                    return str(((said.get("result") or {}).get("account") or {}).get("email") or "")
+        finally:
+            timer.cancel()
+    except (OSError, ValueError, AttributeError):
+        pass
+    finally:
+        if proc:
+            stop(proc)
+            for pipe in (proc.stdin, proc.stdout):
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
+    return ""
+
+
+def stop(proc):
+    """Ends a command of ours. On Windows `codex` can be a small launcher, so end what it started too."""
+    try:
+        if WINDOWS and proc.poll() is None:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=15, **hidden())
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(5)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def download(url):
@@ -104,6 +155,11 @@ def install_command(name, script):
     return ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", run]
 
 
+def done_file(name, folder):
+    """Mac and Linux: the window makes this file when the sign-in command has ended."""
+    return Path(folder) / f"sign-in-{name}.done"
+
+
 def terminal_command(name, exe, folder):
     """The command that opens a terminal window for signing in, and the keywords to start it with."""
     title, login = f"Sign in to {TOOLS[name]['name']}", TOOLS[name]["login"]
@@ -111,9 +167,10 @@ def terminal_command(name, exe, folder):
         # The window closes by itself after signing in, and stays open to show what went wrong.
         line = f'title {title}& call "{exe}" {" ".join(login)} || pause'
         return f'cmd.exe /d /s /c "{line}"', {"creationflags": subprocess.CREATE_NEW_CONSOLE}
-    script = Path(folder) / f"sign-in-{name}.command"
+    script, done = Path(folder) / f"sign-in-{name}.command", done_file(name, folder)
     script.write_text(f"#!/bin/sh\necho {shlex.quote(title)}\n{shlex.join([exe, *login])} && echo 'Done. You can close this window.' "
-                      "|| echo 'That did not work. See the message above.'\nprintf 'Press Enter to close. '\nread -r _\n",
+                      "|| echo 'That did not work. See the message above.'\n"
+                      f"touch {shlex.quote(str(done))}\nprintf 'Press Enter to close. '\nread -r _\n",
                       encoding="utf-8")
     script.chmod(0o700)
     if sys.platform == "darwin":
@@ -133,7 +190,7 @@ class Setup:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.lock = threading.Lock()
-        self.tools = {k: {"doing": "", "note": "", "error": "", "signed_in": None, "checked": False} for k in TOOLS}
+        self.tools = {k: {"doing": "", "note": "", "error": "", "signed_in": None, "account": "", "checked": False} for k in TOOLS}
 
     def status(self):
         with self.lock:
@@ -163,7 +220,8 @@ class Setup:
 
     def check(self, name):
         exe = shutil.which(name)
-        self.set(name, signed_in=signed_in(name, exe) if exe else None, checked=True)
+        ok, account = signed_in(name, exe) if exe else (None, "")
+        self.set(name, signed_in=ok, account=account, checked=True)
 
     def check_all(self):
         for name in TOOLS:
@@ -207,8 +265,7 @@ class Setup:
         # The scripts' exit codes don't always tell. Whether the command works does.
         exe = shutil.which(name)
         try:
-            ok = exe and subprocess.run([exe, "--version"], stdin=subprocess.DEVNULL, capture_output=True, timeout=60,
-                                        env=clean_env(), **hidden()).returncode == 0
+            ok = exe and run([exe, "--version"], 60).returncode == 0
         except (OSError, subprocess.SubprocessError):
             ok = False
         if not ok:
@@ -218,19 +275,41 @@ class Setup:
     def sign_in(self, name):
         return self.begin(name, "signing in", self._sign_in)
 
-    def _sign_in(self, name):
+    def change_account(self, name):
+        """Runs the sign-in command without signing out first, so giving up doesn't have to lose the old account."""
+        return self.begin(name, "signing in", lambda n: self._sign_in(n, change=True))
+
+    def sign_out(self, name):
+        return self.begin(name, "signing out", self._sign_out)
+
+    def _sign_out(self, name):
+        exe = shutil.which(name)
+        r = run([exe, *TOOLS[name]["logout"]]) if exe else None
+        self.check(name)
+        if r and self.status()[name]["signed_in"]:
+            raise RuntimeError(f"Still signed in. If {TOOLS[name]['name']} uses an API key set on this computer, remove it there. "
+                               + (r.stderr or r.stdout).strip()[-300:])
+
+    def _sign_in(self, name, change=False):
         exe = shutil.which(name)
         if not exe:
             raise RuntimeError(f"Install {TOOLS[name]['name']} first.")
         self.folder.mkdir(parents=True, exist_ok=True)
+        before, done = self.status()[name]["account"], done_file(name, self.folder)
+        done.unlink(missing_ok=True)
         cmd, how = terminal_command(name, exe, self.folder)
         self.set(name, note="Finish in the window that opened and in your browser.")
         proc = subprocess.Popen(cmd, env=clean_env(), cwd=str(Path.home()), **how)
         end = time.monotonic() + SIGN_IN_MINUTES * 60
         while time.monotonic() < end:
-            closed = WINDOWS and proc.poll() is not None  # elsewhere the starter ends before the window does
-            self.check(name)
-            if closed or self.status()[name]["signed_in"] or self.status()[name]["doing"] != "signing in":
+            closed = proc.poll() is not None if WINDOWS else done.exists()  # elsewhere the starter ends before the window
+            if closed or not change:  # while changing, the old account is still signed in
+                self.check(name)
+            now = self.status()[name]
+            if closed and change and before and now["account"] == before:
+                raise RuntimeError(f"It is still {before}. To use another account, first sign out on the {TOOLS[name]['site']} "
+                                   "website in your browser, then try again.")
+            if closed or now["doing"] != "signing in" or now["signed_in"] and not change:
                 return
             time.sleep(3)
 
