@@ -108,8 +108,9 @@
   #aiList .item { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:13px; }
   #aiList .item span { flex:1; min-width:0; overflow-wrap:anywhere; } #aiList .item b { color:var(--who); }
   #aiList .item button { padding:2px 8px; font-size:12px; }
-  .setup .item { display:flex; align-items:center; gap:8px; margin:8px 0; font-size:13px; text-align:left; }
-  .setup .item span { flex:1; min-width:0; overflow-wrap:anywhere; } .setup .item button { margin:0; }
+  .setup .item { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; font-size:13px; text-align:left; }
+  .setup .item span { flex:1 1 90px; min-width:0; overflow-wrap:anywhere; } .setup .item button { margin:0; }
+  .setup .item.wide span { flex-basis:100%; } #aiGet { color:var(--codex); }
   .empty .setup { max-width:440px; margin:26px auto 0; } .empty .setup .item { border:1px solid var(--line); border-radius:8px; padding:10px 12px; margin:8px 0; color:var(--text); }
   #aiForm label { display:block; font-size:12px; color:var(--muted); } #aiForm .cli { margin-bottom:8px; }
   dialog { width:min(440px,92vw); border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); padding:18px; }
@@ -1265,7 +1266,7 @@ function drawSetup(j) {
       : !t.checked ? ["Checking...", ""]
       : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + t.name, 1)]
       : t.signed_in ? [`<b class="ok">Ready</b>`, ""] : ["Installed", act("sign_in", "Sign in")];
-    return `<div class="item"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
+    return `<div class="item${t.note || t.error ? " wide" : ""}"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
       `${t.error ? `<br><b class="no">${esc(t.error)}</b>` : ""}</small></span>${button}</div>`;
   };
   const ready = all.every(([, t]) => t.signed_in && !t.doing && !t.error);
