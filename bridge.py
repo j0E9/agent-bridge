@@ -27,12 +27,13 @@ import uuid
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import anywhere
 import attach
 import keys
 import llm
+import made
 import phone
 import pulls
 
@@ -168,6 +169,11 @@ PULL_RULE = (
     "{me} with Agent Bridge'. Each branch is opened by the one who made it, once: if it has an open pull request, just "
     "push. If the sandbox blocks a step, ask for permission to run it. Give the user the link, or say why there is none. "
     "Never merge unless the user asked for it.")
+# Added when files may be made. {painter} says who can create pictures from a description.
+MADE_RULE = (
+    " If the user asks for a picture, video, PDF, document or other file, make the real file and save it in the project "
+    "folder (copy it there if a tool puts it elsewhere). Look at the result before you say it is ready, and give its file "
+    "name in your reply: Agent Bridge shows it to the user in the chat, with buttons to open and save it.{painter}")
 REPLY_RULE = (
     "Write your reply for the user, who may not be a programmer: plain words, short sentences, about 250 words at "
     "most. Start with one sentence saying what works now or what you found. Then use only the headings that apply: "
@@ -434,12 +440,16 @@ def noted_pulls():
     return out
 
 
-def add_message(pid, sender, to, text, kind="message", live=False, changed=None, first=None, files=None):
+def add_message(pid, sender, to, text, kind="message", live=False, changed=None, first=None, files=None, made=None):
     msg = {"n": 0, "time": time.time(), "from": sender, "to": to, "text": text, "kind": kind}
     if live:
         msg["live"] = True  # reached an agent in the middle of its work
     if files:
         msg["files"] = files
+    if made and made[0]:
+        msg["made"] = made[0]  # files the AIs made for the user
+        if made[1]:
+            msg["made_more"] = made[1]
     if first:
         msg["first"] = first  # who reads a message to the whole team first
     if changed is not None:
@@ -1105,8 +1115,8 @@ class Lane:
                 with self.lock:
                     self.job = None
 
-    def say(self, to, text, kind="message", sender=None, live=False, changed=None):
-        return add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed)
+    def say(self, to, text, kind="message", sender=None, live=False, changed=None, made=None):
+        return add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed, made=made)
 
     @staticmethod
     def sender(job):
@@ -1121,6 +1131,13 @@ class Lane:
     def rules(self, mode, others=None):
         others = self.others() if others is None else others
         pull = PULL_RULE if mode == "build" else ""
+        if mode in MAKES:
+            painters = [AGENTS[a] for a in others if spec_of(a)["kind"] == "codex"]
+            pull += MADE_RULE.replace("{painter}", (
+                " You can create pictures from a description with your image generation tool."
+                if spec_of(self.agent)["kind"] == "codex" else
+                f" {painters[0]} can create pictures from a description: ask for that instead of drawing one with code."
+                if painters else ""))
         if not others:
             return (SOLO_RULES[mode] + SOLO_ASK + pull).format(ask=ASK_MARK, me=AGENTS[self.agent])
         other = AGENTS[others[0]] if len(others) == 1 else "your teammates"
@@ -1212,7 +1229,7 @@ class Lane:
         done = question is None and reply.rstrip().endswith(DONE_MARK)
         if question:
             self.worker.ends.append("question")
-            self.say("user", reply, "question", changed=changed)
+            self.say("user", reply, "question", changed=changed, made=self.worker.made(self, reply))
             self.say("user", f"{name_of(agent)} is waiting for your answer. Reply below to continue.",
                      "info", sender="bridge")
             return
@@ -1232,7 +1249,7 @@ class Lane:
             to = to[:1] + [a for a in to[1:] if self.worker.take_hop()]
             self.pass_on(job, to if len(to) > 1 else to[0], text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
             return
-        answer = self.say("user", reply or "(empty reply)", changed=changed)
+        answer = self.say("user", reply or "(empty reply)", changed=changed, made=self.worker.made(self, reply))
         self.worker.ends.append(answer)
         if wants_relay and not done:
             self.worker.ends.append(None)
@@ -1292,12 +1309,15 @@ class ProjectWorker:
         self.lock = threading.Lock()
         self.lanes = {}
         self.open = 0   # jobs waiting or being worked on
+        self.since = time.time()  # when the team started on what it does now
+        self.shown = {}  # files the AIs made that a message already shows: {path: time}
         self.ends = []  # how jobs ended since the team started: an answer to the user, "question", or None (cut short)
 
     def begin(self):
         with self.lock:
             if not self.open:
                 self.ends = []
+                self.since = time.time() - 1  # some disks keep rounded times
             self.open += 1
 
     def end(self):
@@ -1318,6 +1338,14 @@ class ProjectWorker:
                         m["final"] = True
             if final:
                 update_project(self.pid, mark)
+
+    def made(self, lane, reply):
+        """The files the team made for the user and hasn't shown yet: see made.find()."""
+        alone = not any(x.busy for x in list(self.lanes.values()) if x is not lane)
+        try:
+            return made.find(read_project(self.pid)["path"], self.since, self.shown, reply, alone)
+        except (OSError, TypeError):  # the folder or the project is gone
+            return None
 
     def lane(self, agent):
         with self.lock:
@@ -1548,6 +1576,8 @@ class Handler(BaseHTTPRequestHandler):
             p = read_project(pid)
             if p is not None and len(more) == 2 and more[0] == "files":
                 return self.send_picture(pid, more[1])
+            if p is not None and len(more) in (3, 4) and more[0] == "made":  # the 4th part is the name, for saving
+                return self.send_made(made.locate(p["path"], p["messages"], more[1], more[2]))
             if p is None or more not in ([], ["pulls"]):
                 return self.send_json({"error": "not found"}, 404)
             if more:
@@ -1578,6 +1608,45 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def send_made(self, path):
+        """A file the AIs made. ?save sends it to be saved. A video player asks for parts of it."""
+        try:
+            f = open(path, "rb") if path else None
+        except OSError:
+            f = None
+        if not f:
+            return self.send_json({"error": "not found"}, 404)
+        with f:
+            size, kind = os.fstat(f.fileno()).st_size, made.content_type(path.name)
+            save = "save" in parse_qs(urlparse(self.path).query, keep_blank_values=True)
+            part = made.byte_range(self.headers.get("Range"), size)
+            self.send_response(416 if part is False else 206 if part else 200)
+            first, last = part or (0, size - 1)
+            left = 0 if part is False else last - first + 1
+            if part is not None:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}" if part else f"bytes */{size}")
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Type", kind)
+            self.send_header("Content-Length", str(left))
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "sandbox; default-src 'none'; style-src 'unsafe-inline'; img-src data:")
+            self.send_header("Cache-Control", "no-store" if save else "private, max-age=86400")
+            # Shown by the browser itself, a page could act in this app's name.
+            if save or not kind.startswith(("image/", "video/", "audio/")):
+                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''" + quote(path.name, safe=""))
+            self.end_headers()
+            f.seek(first)
+            try:
+                while left:
+                    data = f.read(min(left, 262144))
+                    if not data:  # it became shorter meanwhile
+                        self.close_connection = True
+                        break
+                    self.wfile.write(data)
+                    left -= len(data)
+            except OSError:  # the player or the page has seen enough
+                self.close_connection = True
 
     def receive_file(self, pid):
         """The body is the file itself. ?name= is its name; ?small= means a smaller copy of that picture."""
@@ -1721,6 +1790,17 @@ class Handler(BaseHTTPRequestHandler):
                             live=any(w.lane(a).job for a in reached), first=first, files=files)
                 how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode, files)
                 return self.send_json({"ok": True, "delivery": how})
+            if action == "open":  # a file the AIs made, with the user's own program
+                if self.on_phone:
+                    return self.send_json({"error": "Do this on the computer."}, 403)
+                path = made.locate(p["path"], p["messages"], data.get("n"), data.get("i"))
+                try:
+                    if not path:
+                        raise OSError("It is no longer in the project's folder.")
+                    made.open_file(path)
+                except OSError as e:
+                    return self.send_json({"error": f"Couldn't open the file. {e.strerror or e}"}, 400)
+                return self.send_json({"ok": True})
             if action == "stop":
                 agent = data.get("agent") if data.get("agent") in AGENTS else None
                 worker_for(pid).stop(agent)
@@ -1891,6 +1971,7 @@ def open_window(url=None, html=None):
         return False
     storage = HOME / "window"
     storage.mkdir(parents=True, exist_ok=True)
+    webview.settings["ALLOW_DOWNLOADS"] = True  # for Save on files the AIs made; it asks where
     webview.create_window("Agent Bridge", url, html=html, width=1280, height=860, min_size=(760, 520),
                           text_select=True)  # pywebview blocks selecting text otherwise
     # private_mode=False keeps the last opened project between launches.

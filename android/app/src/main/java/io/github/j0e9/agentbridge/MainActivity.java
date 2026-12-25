@@ -13,6 +13,7 @@ import android.net.http.SslCertificate;
 import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.DocumentsContract;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -38,12 +39,14 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import com.google.zxing.integration.android.IntentIntegrator;
 import com.google.zxing.integration.android.IntentResult;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.io.OutputStream;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
@@ -51,7 +54,7 @@ import java.security.cert.X509Certificate;
 /** Connects to Agent Bridge on the computer and shows its page. */
 public class MainActivity extends Activity {
     private static final String SCHEME = "agentbridge";
-    private static final int FILES = 7;
+    private static final int FILES = 7, SAVE = 8;
 
     private Computer computer;
     private FrameLayout root;
@@ -59,6 +62,7 @@ public class MainActivity extends Activity {
     private String address = "";  // the computer's address the chat uses
     private int attempt = 0;      // answers of older attempts are ignored
     private boolean away = false;
+    private String saving;  // the file on the computer the user is choosing a place for
     private ValueCallback<Uri[]> chosen;  // waits for the files the user is choosing
 
     @Override
@@ -156,7 +160,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
-        away = chosen == null; // choosing files covers this screen for a moment
+        away = chosen == null && saving == null; // choosing files covers this screen for a moment
         if (web != null) web.onPause();
     }
 
@@ -182,7 +186,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true); // remembers the last opened project
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " AgentBridge/1"); // tells the page that files can be attached
+        s.setUserAgentString(s.getUserAgentString() + " AgentBridge/2"); // tells the page: 1 can attach files, 2 can save them too
         web.setWebChromeClient(new WebChromeClient() { // also shows the page's confirm and prompt boxes
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> answer, FileChooserParams wanted) {
                 give(null);
@@ -191,6 +195,20 @@ public class MainActivity extends Activity {
                         .setType("*/*").putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
                 try { startActivityForResult(pick, FILES); } catch (ActivityNotFoundException e) { give(null); }
                 return true;
+            }
+        });
+        web.setDownloadListener((from, agent, disposition, type, size) -> {
+            Uri file = Uri.parse(from);
+            String path = file.getEncodedPath();
+            if (!at.equals(file.getEncodedAuthority()) || path == null || !path.startsWith("/api/projects/")) return;
+            saving = path + "?save";
+            try {
+                startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                        .setType(type == null || type.isEmpty() ? "application/octet-stream" : type)
+                        .putExtra(Intent.EXTRA_TITLE, file.getLastPathSegment()), SAVE);
+            } catch (ActivityNotFoundException e) {
+                saving = null;
+                Toast.makeText(this, "This phone has no app to save files with.", Toast.LENGTH_LONG).show();
             }
         });
         web.setWebViewClient(new WebViewClient() {
@@ -230,6 +248,40 @@ public class MainActivity extends Activity {
         ValueCallback<Uri[]> to = chosen;
         chosen = null;
         if (to != null) to.onReceiveValue(files);
+    }
+
+    /** Copies a file from the computer to the place the user chose. */
+    private void save(String path, Uri to) {
+        String from = address;
+        Toast.makeText(this, "Saving...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            String problem = null;
+            try (OutputStream out = getContentResolver().openOutputStream(to)) {
+                if (out == null) throw new IOException("This place can't be written to.");
+                computer.download(from, path, out);
+            } catch (IOException | RuntimeException e) {
+                problem = e.getMessage() == null ? "The connection was lost." : e.getMessage();
+            }
+            if (problem != null) { // don't leave half a file behind
+                try { DocumentsContract.deleteDocument(getContentResolver(), to); } catch (IOException | RuntimeException ignored) { }
+            }
+            String failed = problem;
+            runOnUiThread(() -> saved(to, failed));
+        }).start();
+    }
+
+    private void saved(Uri file, String problem) {
+        if (isFinishing() || isDestroyed()) return;
+        AlertDialog.Builder box = new AlertDialog.Builder(this).setNegativeButton("Close", null);
+        if (problem != null) { box.setTitle("Couldn't save the file").setMessage(problem).show(); return; }
+        box.setTitle("Saved").setPositiveButton("Open", (d, w) -> {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW).setDataAndType(file, getContentResolver().getType(file))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+            } catch (ActivityNotFoundException e) {
+                Toast.makeText(this, "This phone has no app to open this file.", Toast.LENGTH_LONG).show();
+            }
+        }).show();
     }
 
     private static Uri[] filesIn(Intent data) {
@@ -320,6 +372,12 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == FILES) { give(result == RESULT_OK ? filesIn(data) : null); return; }
+        if (request == SAVE) {
+            String path = saving;
+            saving = null;
+            if (result == RESULT_OK && path != null && data != null && data.getData() != null) save(path, data.getData());
+            return;
+        }
         IntentResult scan = IntentIntegrator.parseActivityResult(request, result, data);
         if (scan == null) { super.onActivityResult(request, result, data); return; }
         if (scan.getContents() == null) return; // cancelled
