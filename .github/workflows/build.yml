@@ -23,7 +23,7 @@ jobs:
             extra: --windowed --icon assets/icon.ico
             pip: pywebview
             installer: agent-bridge-windows-setup.exe
-          - os: macos-latest
+          - os: macos-15 # macos-latest was out of free computers
             asset: agent-bridge-macos
             built: dist/agent-bridge
             sep: ":"
