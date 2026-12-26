@@ -8,10 +8,12 @@ A small app on your own computer where a **team of AIs** work together, with one
 - With **auto-relay** on, each reply goes straight to the next AI in the team. Codex proposes a change, Claude reviews it, Codex answers, and so on.
 - Pick a **mode** for each message:
   - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
+  - **Find ideas or opportunities**: a search in six steps, see [Find ideas in steps](#find-ideas-in-steps).
   - **Research or develop an idea**: they look things up on the web, question each other, improve the idea and write the result, with its sources, in a file in the project. Another AI checks it before they stop. Claude and Codex can search the web; models you add can't, so they give their view and leave the facts to the others.
   - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
-- The relay also stops when the **max hops** limit is reached (20 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
+- If the connection is lost, the app tries again after 15 seconds, 1 minute and 3 minutes, and the AI goes on where it was.
+- The relay also stops when the **max hops** limit is reached (30 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
 It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). The installer brings everything the app needs, and the app installs Claude Code and Codex for you.
@@ -33,6 +35,13 @@ To run it without installing, use `agent-bridge-windows.exe`, `agent-bridge-maco
 2. Press **Sign in to Claude** and **Sign in to Codex**. Each opens a terminal window that runs the sign-in command, and your browser, where you sign in with your own account. Agent Bridge never sees your password. You can use only one of them if you like.
 
 **To change the account,** press **Account** next to Claude or Codex, then **Change account**. The same sign-in window opens, where you sign in with the other account. If your browser is still signed in with the old account, sign out on the Claude or ChatGPT website first. **Sign out** is there too, for when you stop using a computer. Both wait until that AI isn't working, and they change the account for the whole computer, not only for Agent Bridge.
+
+**To use more than one account at the same time,** for example two Codex accounts and one Claude:
+
+1. Press **Add account** at the top left, choose Codex or Claude Code, and give it a name such as *Codex 2*.
+2. Press **Sign in to Codex 2**. If your browser is still signed in to your other account, sign out on that website first. The app warns you if two of them have the same email.
+
+Each one is a teammate of its own: they can work at the same time, and you can write to one with `@Codex 2`. Changing or signing out one doesn't touch the others. An added account starts with default settings, so your own Claude Code or Codex settings, skills and connected tools don't apply to it. The app never moves work to another account by itself when one reaches its limit. Use only your own accounts, and not to get around usage limits: the terms of OpenAI and Anthropic don't allow that.
 
 Other AIs: press **Add an AI**. To change a key later, press **Edit** next to the AI. For cloud services there is a link to the page where you sign in and get a key; for Ollama and LM Studio, a link to get the program.
 
@@ -63,7 +72,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 ## 3. Use it
 
-**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
+**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea**, **Find ideas or opportunities** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
 
 **Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
 
@@ -84,12 +93,29 @@ If an AI asked you a question, a message without a name answers it. The line nex
 
 **Example:** *"@Codex @Claude Codex proposes a new start page, Claude reviews it."* Codex replies, the app passes the reply to Claude, and Claude's answer goes back to Codex.
 
+### Find ideas in steps
+
+Use this mode to look for a startup idea, a problem worth solving or a new product. It needs at least two AIs.
+
+1. **Discover:** each AI searches on its own, from a different side (Claude starts with customers and markets, Codex with technology).
+2. **Collect evidence:** each looks into its best finds, with links.
+3. **Question each other:** only now do they see each other's findings.
+4. **Improve the best ideas:** one AI combines the strongest evidence into a shortlist.
+5. **Challenge the shortlist:** each judges every idea on its own.
+6. **Final report:** the answer, the doubts, and a cheap first test for each idea.
+
+- The app keeps them apart, not only their instructions: each works in its own folder with a fresh memory, and a step starts only when everyone has finished the one before. They aren't told where the others work, but the folders aren't locked.
+- "I found no evidence" counts as **unverified**, not as rejected. A rejection needs a source, and the report shows where the AIs disagree.
+- It can still end without a strong idea. Then you get the best leads and what each one lacks. Strict rules in your request, such as "reject everything that already exists", count: leave them out if you want more ideas.
+- All results are in the project's `research` folder, the answer in `final-report.md`.
+- It takes much longer than a normal question (at least ten turns) and uses more of your limits. You can write something in between: everyone in the search gets it. After **Stop**, an error or closing the app, press **Continue the search**.
+
 ### Build your team
 
 1. On the computer, click **Add an AI** under **AIs** and pick a service:
    - **On this computer (free, private):** [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai). Start it first; the app then lists the models you have.
    - **Cloud:** OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, or any other service with an "OpenAI-compatible" address. You need an API key from that service: click the **Sign in to ... to get a key** link, make a key there and paste it. The service may charge you.
-   - **Another Claude or Codex** with a different model, using the sign-in you already have.
+   - **Another Claude or Codex**, with its own account or the one you already have, and its own model if you like.
 2. Choose what it may do: read files, change files, or also run commands.
 3. Click **Team** at the top of a project to choose who takes part. New AIs join the open project by themselves.
 

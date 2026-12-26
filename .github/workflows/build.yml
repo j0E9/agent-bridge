@@ -49,6 +49,7 @@ jobs:
         run: |
           pip install pyinstaller cryptography segno certifi ${{ matrix.pip }}
           python tests/test_team.py
+          python tests/test_research.py
           python tests/test_anywhere.py
           python tests/test_pulls.py
           python tests/test_attach.py

@@ -108,6 +108,9 @@
   #aiList .item { display:flex; align-items:center; gap:6px; margin:6px 0; font-size:13px; }
   #aiList .item span { flex:1; min-width:0; overflow-wrap:anywhere; } #aiList .item b { color:var(--who); }
   #aiList .item button { padding:2px 8px; font-size:12px; }
+  #steps { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 18px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); }
+  #steps[hidden] { display:none; } #steps .on { color:var(--text); font-weight:600; } #steps .did::before { content:"\2713 "; } #steps .did { color:#2e9e6b; }
+  #steps button { padding:3px 10px; font-size:12px; }
   .setup .item { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; font-size:13px; text-align:left; }
   .setup .item span { flex:1 1 90px; min-width:0; overflow-wrap:anywhere; } .setup .item button { margin:0; }
   .setup .item.wide span { flex-basis:100%; } #aiGet { color:var(--codex); }
@@ -186,6 +189,7 @@
 <aside>
   <h1 class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkFnZW50IEJyaWRnZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJhMmEyNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzE2MTYxNSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJhcmNoIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZTA4YTU1Ii8+PHN0b3Agb2Zmc2V0PSIuNSIgc3RvcC1jb2xvcj0iI2I5OTNkNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzZmYTBlZiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiByeD0iNTgiIGZpbGw9InVybCgjYmcpIi8+PHBhdGggZD0iTTQ0IDE3MCBIMjEyIiBzdHJva2U9IiNlY2VjZWEiIHN0cm9rZS1vcGFjaXR5PSIuMTgiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTY2IDE1NiBRMTI4IDI0IDE5MCAxNTYiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNhcmNoKSIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iOTciIGN5PSIxMDYiIHI9IjgiIGZpbGw9IiNlY2VjZWEiLz48Y2lyY2xlIGN4PSIxMjgiIGN5PSI5MCIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjE1OSIgY3k9IjEwNiIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iMTY0IiByPSIyOCIgZmlsbD0iI2UwOGE1NSIvPjxjaXJjbGUgY3g9IjE5MCIgY3k9IjE2NCIgcj0iMjgiIGZpbGw9IiM2ZmEwZWYiLz48Y2lyY2xlIGN4PSI2NiIgY3k9IjE2NCIgcj0iMTEiIGZpbGw9IiMxNjE2MTUiIGZpbGwtb3BhY2l0eT0iLjM1Ii8+PGNpcmNsZSBjeD0iMTkwIiBjeT0iMTY0IiByPSIxMSIgZmlsbD0iIzE2MTYxNSIgZmlsbC1vcGFjaXR5PSIuMzUiLz48L3N2Zz4=" alt="" width="26" height="26">Agent Bridge <small id="ver" class="cli"></small></h1>
   <div class="cli setup" id="clis"></div>
+  <button id="accountAdd" class="pc-only">Add account</button>
   <h2>Projects</h2>
   <button id="newBtn" class="primary">Start something new</button>
   <div id="projects"></div>
@@ -221,6 +225,7 @@
     <button id="teamBtn" title="Choose which AIs work on this project">Team</button>
     <button id="pullsBtn" title="The project's pull requests on GitHub, and who created them">Pull requests</button>
   </header>
+  <div id="steps" hidden></div>
   <div id="threadWrap">
     <div id="thread"><div class="empty">What do you want to work on?<br><button class="primary" onclick="startNew()">Start something new</button><div class="setup" id="setupBig"></div></div></div>
     <button id="jump" hidden>New messages ↓</button>
@@ -231,8 +236,8 @@
     <div id="picked" class="files picked"></div>
     <div id="tags"></div>
     <div class="row">
-      <label class="opt" title="Build: they write, test and review code together until it works. Research: they look things up, develop the idea and write it down. Discuss: they only talk and plan.">Mode
-        <select id="mode"><option value="build">Build together</option><option value="research">Research or develop an idea</option><option value="discuss">Discuss only</option></select></label>
+      <label class="opt" title="Build: they write, test and review code together until it works. Find ideas: each searches alone first, then they question each other's findings, in 6 steps. Research: they look things up, develop the idea and write it down. Discuss: they only talk and plan.">Mode
+        <select id="mode"><option value="build">Build together</option><option value="explore">Find ideas or opportunities</option><option value="research">Research or develop an idea</option><option value="discuss">Discuss only</option></select></label>
       <label class="opt"><input type="checkbox" id="relay" checked> Auto-relay between them</label>
       <label class="opt">Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
       <button type="button" id="attach" title="Add pictures or files. You can also paste a picture or drop files here.">Attach files</button>
@@ -248,7 +253,7 @@
   <button type="button" id="newAttach">Attach files</button>
   <div id="newPicked" class="files picked"></div>
   <label class="cli">What should they do? <select id="newMode">
-    <option value="research">Research it or develop the idea</option><option value="build">Build it</option></select></label>
+    <option value="research">Research it or develop the idea</option><option value="explore">Find ideas or opportunities (6 steps, takes longer)</option><option value="build">Build it</option></select></label>
   <label class="cli">Name <input id="newName" maxlength="50" placeholder="automatic"></label>
   <label class="cli">Folder <input id="newFolder" required spellcheck="false" autocomplete="off"></label>
   <div class="cli" id="newWhere">The app makes a new folder for this project inside it.</div>
@@ -282,6 +287,8 @@
   <label class="for-llm">Address <input id="aiUrl" placeholder="https://..." spellcheck="false"></label>
   <label class="for-llm" id="aiKeyRow">API key <input id="aiKey" type="password" autocomplete="off" spellcheck="false"></label>
   <div class="cli for-llm"><a id="aiGet" target="_blank" rel="noopener"></a></div>
+  <label class="for-cli">Account <select id="aiAccount">
+    <option value="own">Its own account</option><option value="">The same as this computer's</option></select></label>
   <label>Model <input id="aiModel" list="aiModels" autocomplete="off" spellcheck="false"><datalist id="aiModels"></datalist></label>
   <div class="cli for-llm"><button type="button" id="aiFind">Show models</button> <span id="aiFound"></span></div>
   <label class="for-cli">Effort <select id="aiEffort"></select></label>
@@ -309,7 +316,7 @@ function color(id) {
 }
 const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
 let current = null, shown = 0, asked = null, justOpened = false;
-const HOPS = {build: 20, research: 14, discuss: 6};
+const HOPS = {build: 30, explore: 14, research: 14, discuss: 6};
 
 async function api(path, body, wait = 8000) {
   const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}
@@ -795,7 +802,7 @@ new ResizeObserver(() => { if (follow) toBottom(); }).observe(thread); // e.g. w
 $("jump").onclick = () => { $("jump").hidden = true; toBottom(); follow = true; };
 
 function open(id) {
-  current = id; shown = 0; justOpened = true; working = []; asked = null; $("thread").innerHTML = "";
+  current = id; shown = 0; justOpened = true; drawSteps(null); working = []; asked = null; $("thread").innerHTML = "";
   follow = true; $("jump").hidden = true;
   localStorage.setItem("bridge.project", id);
   $("head").hidden = false; $("composer").hidden = false; closeMenu();
@@ -816,11 +823,12 @@ async function refresh() {
   $("hTitle").textContent = $("barTitle").textContent = p.name; $("hPath").textContent = p.path;
   if (p.team.some(a => !NAMES[a])) await loadProjects(); // added on another screen
   drawTeam(p);
+  drawSteps(p.research);
   $("status").textContent = p.status === "idle" ? "" : p.status;
   working = p.working.map(w => ({...w, offset: Date.now() / 1000 - w.now}));
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
   const opening = justOpened;
-  if (justOpened) { justOpened = false; $("mode").value = p.mode || "build"; $("hops").value = HOPS[$("mode").value]; }
+  if (justOpened) { justOpened = false; $("mode").value = p.mode || "build"; $("mode").onchange(); }
   let first = null, last = null;
   for (const m of p.messages.slice(shown)) {
     if (shown === 0) $("thread").innerHTML = "";
@@ -850,6 +858,22 @@ async function refresh() {
   else toBottom();
 }
 
+// The steps of a search for ideas, and a button to go on after a stop.
+let stepsDrawn = "", stepsOpen = false;
+function drawSteps(r) {
+  const box = $("steps"), now = JSON.stringify(r || null);
+  stepsOpen = !!r && r.status === "running";
+  if (now === stepsDrawn) return;
+  stepsDrawn = now;
+  box.hidden = !r || r.status === "done";
+  if (box.hidden) return;
+  box.innerHTML = r.titles.map((t, i) => `<span class="${i < r.step ? "did" : i === r.step ? "on" : ""}">${i + 1}. ${esc(t)}` +
+    (i === r.step && r.needed.length > 1 && r.done.length ? ` (${esc(list(r.done.map(a => NAMES[a] || a)))} ready)` : "") + "</span>").join("") +
+    (r.status === "stopped" ? `<button type="button" class="primary">Continue the search</button>` : "");
+  const b = box.querySelector("button");
+  if (b) b.onclick = () => { b.disabled = true; stepsDrawn = ""; api(`/api/projects/${current}/continue`, {}).then(refresh, e => { alert(e.message); refresh(); }); };
+}
+
 const touch = matchMedia("(pointer: coarse)").matches; // no Shift key there, so Enter starts a new line
 
 // Say what will happen to the message being written.
@@ -859,7 +883,11 @@ function hint() {
   $("text").placeholder = (busy.length ? `Add to what ${list(busy)} ${busy.length > 1 ? "are" : "is"} doing now...`
     : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message. Type @ to choose who it's for...") +
     (touch ? "" : " (Enter to send, Shift+Enter for a new line)");
-  $("goes").textContent = outside.length ? `${list(outside)} ${outside.length > 1 ? "aren't" : "isn't"} in this project's team. Click Team to add.`
+  const n = Array.isArray(to) ? to.length : to === "team" || to === "all" ? team.length : 1;
+  if (stepsOpen) $("goes").textContent = "For everyone in the search";
+  else if ($("mode").value === "explore" && !outside.length) $("goes").textContent = n > 1
+    ? "Each searches alone first, then they question each other. This takes 6 steps and uses more of your limits." : "This needs at least two AIs.";
+  else $("goes").textContent = outside.length ? `${list(outside)} ${outside.length > 1 ? "aren't" : "isn't"} in this project's team. Click Team to add.`
     : to === "team" ? (team.length > 1 ? "For the team: they decide who does what" : `For ${NAMES[team[0]]}`)
     : to === "all" ? "For everyone, all at once" : asked && asked === to ? `Answers ${NAMES[to]}'s question` : `Only for ${nameOf(to)}`;
   $("goes").classList.toggle("bad", !!outside.length);
@@ -1055,12 +1083,16 @@ async function send() {
     const files = await picked.send(pid, say);
     await api(`/api/projects/${pid}/send`, {to, text, files, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
     if ($("text").value.trim() === text) $("text").value = "";
+    if ($("mode").value === "explore" && !stepsOpen) { $("mode").value = "research"; $("mode").onchange(); } // the next message is about the result
     picked.clear(); follow = true; hint(); refresh();
   } catch (err) { alert(err.message); }
   sending = $("send").disabled = false;
 }
 $("send").onclick = send;
-$("mode").onchange = () => { $("hops").value = HOPS[$("mode").value]; };
+$("mode").onchange = () => {
+  const own = $("mode").value === "explore"; // these steps have no relay and no hops
+  $("hops").value = HOPS[$("mode").value]; $("hops").disabled = $("relay").disabled = own; hint();
+};
 // Enter sends; Shift+Enter starts a new line. Leave Enter alone while an input method is composing text.
 $("text").onkeydown = e => {
   if (picks.length && !e.isComposing) {
@@ -1098,7 +1130,7 @@ function drawTeam(p) {
 }
 const MAY = {read: "reads files", edit: "changes files", full: "changes files, runs commands"};
 function about(a) {
-  if (a.kind !== "llm") return a.builtin ? "command-line tool" : `${NAMES[a.kind]}${a.model ? ", " + a.model : ""}`;
+  if (a.kind !== "llm") return a.builtin ? "command-line tool" : `${NAMES[a.kind]}${a.model ? ", " + a.model : ""}${a.own_account ? ", its own account" : ""}`;
   const s = services[a.service] || {};
   return `${s.local ? "local" : "cloud"}: ${s.name}, ${a.model}`;
 }
@@ -1181,22 +1213,26 @@ function drawAIs() {
     (a.builtin || onPhone ? "" : `<button data-edit="${a.id}">Edit</button><button data-drop="${a.id}">Remove</button>`) + "</div>").join("");
   $("aiList").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editAI(ais.find(a => a.id === b.dataset.edit)));
   $("aiList").querySelectorAll("[data-drop]").forEach(b => b.onclick = () => {
-    if (confirm(`Remove ${NAMES[b.dataset.drop]} from Agent Bridge? Its messages stay in the chats.`))
-      api("/api/ais", {action: "remove", id: b.dataset.drop}).then(() => { loadProjects(); refresh(); }, e => alert(e.message));
+    const own = ais.find(a => a.id === b.dataset.drop).own_account;
+    if (confirm(`Remove ${NAMES[b.dataset.drop]} from Agent Bridge? Its messages stay in the chats.` +
+        (own ? " It is signed out here, and its own memory of the chats is deleted. The account itself stays." : "")))
+      api("/api/ais", {action: "remove", id: b.dataset.drop}).then(() => { loadProjects(); refresh(); watchSetup(); }, e => alert(e.message));
   });
 }
-function editAI(a) {
+function editAI(a, kind) {
   editing = a;
-  $("aiTitle").textContent = a ? "Change " + a.name : "Add an AI";
+  $("aiTitle").textContent = a ? "Change " + a.name : kind ? "Add an account" : "Add an AI";
   const opt = ([k, v]) => `<option value="${k}">${esc(v.name)}</option>`, all = Object.entries(services);
   $("aiService").innerHTML = `<optgroup label="On this computer (free, private)">${all.filter(([, v]) => v.local).map(opt).join("")}</optgroup>` +
     `<optgroup label="Cloud">${all.filter(([, v]) => !v.local).map(opt).join("")}</optgroup>` +
     `<optgroup label="Another one of"><option value="claude">Claude Code</option><option value="codex">Codex</option></optgroup>`;
-  $("aiService").value = a ? (a.kind === "llm" ? a.service : a.kind) : "ollama";
-  $("aiService").disabled = !!a;
+  $("aiService").value = a ? (a.kind === "llm" ? a.service : a.kind) : kind || "ollama";
+  $("aiService").disabled = $("aiAccount").disabled = !!a;
+  $("aiAccount").value = a ? (a.own_account ? "own" : "") : "own";
   $("aiModel").value = a ? a.model || "" : ""; $("aiName").value = a ? a.name : ""; $("aiKey").value = "";
   $("aiAccess").value = a && a.access || "edit"; $("aiContext").value = a && a.context || "";
   serviceChanged();
+  if (kind) suggestName();
   if (a && a.kind === "llm") $("aiUrl").value = a.url;
   if (a) $("aiEffort").value = a.effort || "";
   $("aiBox").showModal();
@@ -1221,7 +1257,8 @@ function serviceChanged() {
 }
 function noteAccess() {
   const k = $("aiService").value, s = services[k];
-  $("aiNote").textContent = (!s ? "Uses the same sign-in, with its own model and its own memory of the chat."
+  $("aiNote").textContent = (!s ? ($("aiAccount").value ? `After saving, press "Sign in to ${$("aiName").value || "..."}" at the top left. If your browser is still signed in to your other account, sign out there first. Use only your own accounts.`
+      : "Uses the same sign-in, with its own model and its own memory of the chat.")
     : s.local ? "Runs on this computer. The better the model and its tool support, the more it can do."
     : "The messages and the project files it reads are sent to this service, which may charge you.") +
     (s && $("aiAccess").value === "full" ? " Careful: its commands are not checked by a reviewer and can reach your whole computer." : "");
@@ -1237,8 +1274,18 @@ async function findModels(quiet) {
   } catch (e) { if (k === $("aiService").value) $("aiFound").textContent = e.message; }
 }
 $("aiAdd").onclick = () => editAI(null);
+$("accountAdd").onclick = () => editAI(null, "codex");
+let suggested = "";
+function suggestName() { // Codex 2, Codex 3...
+  const k = $("aiService").value;
+  if (editing || $("aiName").value && $("aiName").value !== suggested) return;
+  let n = 2;
+  while (ais.some(a => !a.removed && a.name.toLowerCase() === `${NAMES[k]} ${n}`.toLowerCase())) n++;
+  $("aiName").value = suggested = services[k] ? "" : `${NAMES[k]} ${n}`;
+  noteAccess();
+}
 $("aiCancel").onclick = () => $("aiBox").close();
-$("aiService").onchange = serviceChanged; $("aiAccess").onchange = noteAccess; $("aiFind").onclick = () => findModels();
+$("aiService").onchange = () => { serviceChanged(); suggestName(); }; $("aiAccount").onchange = $("aiName").oninput = noteAccess; $("aiAccess").onchange = noteAccess; $("aiFind").onclick = () => findModels();
 $("aiModel").onchange = () => { // suggest a name
   if (!$("aiName").value) $("aiName").value = $("aiModel").value.split("/").pop().split(":")[0].replace(/[^\w .+-]/g, "").slice(0, 24);
 };
@@ -1248,10 +1295,10 @@ $("aiForm").onsubmit = async e => {
   try {
     const j = await api("/api/ais", {action: "save", id: editing ? editing.id : "", kind: isLlm ? "llm" : k, service: k,
       url: $("aiUrl").value, key: $("aiKey").value, model: $("aiModel").value, name: $("aiName").value,
-      effort: isLlm ? "" : $("aiEffort").value, access: $("aiAccess").value, context: $("aiContext").value});
+      effort: isLlm ? "" : $("aiEffort").value, own_account: !isLlm && !!$("aiAccount").value, access: $("aiAccess").value, context: $("aiContext").value});
     $("aiKey").value = ""; $("aiBox").close();
     if (!editing && current) await api(`/api/projects/${current}/team`, {team: [...team, j.id]}); // it joins the open project
-    await loadProjects(); refresh();
+    await loadProjects(); refresh(); watchSetup();
   } catch (err) { $("aiErr").textContent = err.message; $("aiErr").scrollIntoView({block: "nearest"}); }
 };
 
@@ -1270,10 +1317,11 @@ function drawSetup(j) {
     const [text, button] = t.doing === "installing" ? ["Installing. This can take a few minutes.", ""]
       : t.doing === "signing out" ? ["Signing out...", ""]
       : t.doing ? ["Signing in.", act("sign_in_again", "Open again") + act("cancel", "Cancel")]
+      : !t.installed && t.own ? [`Install ${esc(NAMES[t.kind])} first`, ""]
       : !t.installed ? ["Not installed", act("install", "Install " + t.name, 1)]
       : !t.checked ? ["Checking...", ""]
-      : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + t.name, 1)]
-      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
+      : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + esc(t.name), 1)]
+      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}${t.same_as ? `<br><b class="no">Same email as ${esc(t.same_as)}</b>` : ""}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
     return `<div class="item${t.note || t.error ? " wide" : ""}"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
       `${t.error ? `<br><b class="no">${esc(t.error)}</b>` : ""}</small></span>${button}</div>`;
   };
@@ -1299,11 +1347,11 @@ function drawSetup(j) {
 let accountOf = "";
 function openAccount(k, t) {
   accountOf = k;
-  const site = {claude: "Claude", codex: "ChatGPT"}[k];
+  const site = {claude: "Claude", codex: "ChatGPT"}[t.kind];
   $("accountTitle").textContent = t.name + " account";
   $("accountNow").textContent = t.account ? "Signed in as " + t.account : "Signed in";
   $("accountNote").textContent = `If your browser is still signed in to ${site} with the old account, sign out there first. ` +
-    `This changes the account for ${t.name} on this whole computer, also outside Agent Bridge. Your projects and chats stay.`;
+    (t.own ? `This changes only ${t.name}.` : `This changes the account for ${t.name} on this whole computer, also outside Agent Bridge.`) + " Your projects and chats stay.";
   $("accountErr").textContent = "";
   $("accountBox").showModal();
 }

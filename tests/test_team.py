@@ -210,6 +210,8 @@ class PlainModel(Base):
         self.assertLess(time.time() - t, 6)
 
     def test_problems(self):
+        real, b.TRY_AGAIN = b.TRY_AGAIN, ()  # test_research.py is about trying again
+        self.addCleanup(setattr, b, "TRY_AGAIN", real)
         a = add("M")
         w = self.project(a)
         for answers, want in (([("status", 401, "bad key")], "key was refused"), ([("cut",)], "middle of the reply"),
@@ -460,7 +462,7 @@ class Team(Base):
         got = []
         real, b.run_cli, find, b.find_cli = b.run_cli, None, b.find_cli, lambda n: n
 
-        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False):
+        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False, env=None):
             got.append((cmd, prompt))
             holder["close"] = lambda: None
             return 0, json.dumps({"type": "result", "result": "ok", "session_id": f"s{len(got)}"}), ""

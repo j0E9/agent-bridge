@@ -22,13 +22,14 @@ BIN = HOME / "it's & bin"  # a path that needs care
 
 
 def fake(name, folder=BIN):
-    """A stand-in for claude or codex. It is signed in once the file <name>.in exists."""
+    """A stand-in for claude or codex. It is signed in once the file <name>.in exists, in its own folder if it's given one."""
     folder.mkdir(parents=True, exist_ok=True)
     script = folder / f"{name}.py"
-    script.write_text(f"""import json, pathlib, sys
-a, mark = sys.argv[1:], pathlib.Path(__file__).with_name("{name}.in")
+    script.write_text(f"""import json, os, pathlib, sys
+here = pathlib.Path(__file__).parent
+a, mark = sys.argv[1:], pathlib.Path(os.environ.get("{clis.TOOLS[name]['home']}") or here) / "{name}.in"
 if a == ["--version"]: print("1.0")
-elif a in (["auth", "login"], ["login"]): mark.write_text((mark.parent / "next").read_text() if (mark.parent / "next").exists() else "")
+elif a in (["auth", "login"], ["login"]): mark.write_text((here / "next").read_text() if (here / "next").exists() else "")
 elif a in (["auth", "logout"], ["logout"]): mark.unlink()
 elif a == ["app-server"]:
     for line in sys.stdin:
@@ -51,6 +52,13 @@ def wait(s, name, seconds=60):
     return s.status()[name]
 
 
+def window(name, exe, folder, kind=None, *more):
+    """Signs in without opening a window."""
+    after = f"import subprocess, pathlib; subprocess.run({[exe, *clis.TOOLS[kind or name]['login']]!r}, shell={WINDOWS}); " \
+            f"pathlib.Path({str(clis.done_file(name, folder))!r}).touch()"
+    return [sys.executable, "-c", after], {}
+
+
 class Clis(unittest.TestCase):
     def setUp(self):
         shutil.rmtree(BIN, ignore_errors=True)
@@ -58,6 +66,8 @@ class Clis(unittest.TestCase):
             else ["/usr/bin", "/bin"]
         p = mock.patch.dict(os.environ, {"PATH": os.pathsep.join([str(BIN), *system])})
         p.start()
+        for tool in clis.TOOLS.values():
+            os.environ.pop(tool["home"], None)
         self.addCleanup(p.stop)
         self.s = clis.Setup(HOME / "data")
 
@@ -133,10 +143,6 @@ class Clis(unittest.TestCase):
         self.assertIn("Install Codex first", wait(self.s, "codex")["error"])
 
     def test_changes_the_account_and_signs_out(self):
-        def window(name, exe, folder):  # signs in without opening a window
-            after = f"import subprocess, pathlib; subprocess.run({[exe, *clis.TOOLS[name]['login']]!r}, shell={WINDOWS}); " \
-                    f"pathlib.Path({str(clis.done_file(name, folder))!r}).touch()"
-            return [sys.executable, "-c", after], {}
         with mock.patch.object(clis, "terminal_command", window), mock.patch.object(clis.time, "sleep", lambda s, z=time.sleep: z(0.05)):
             for name in clis.TOOLS:
                 fake(name)
@@ -152,6 +158,87 @@ class Clis(unittest.TestCase):
                 self.s.sign_out(name)
                 t = wait(self.s, name)
                 self.assertEqual((t["signed_in"], t["account"], t["error"]), (False, "", ""))
+
+    def test_the_window_uses_the_own_account(self):
+        home = HOME / "it's its own"
+        for name in clis.TOOLS:
+            fake(name)
+            shutil.rmtree(home, ignore_errors=True)
+            home.mkdir()
+            if not WINDOWS:
+                (BIN / "xterm").write_text('#!/bin/sh\nshift\nexec "$@"\n')
+                (BIN / "xterm").chmod(0o755)
+            cmd, _ = clis.terminal_command("ai-1", shutil.which(name), HOME, name, "Second & 2", home)
+            if WINDOWS:
+                subprocess.run(cmd, env=clis.clean_env(name, home), creationflags=subprocess.CREATE_NO_WINDOW, stdin=subprocess.DEVNULL, timeout=30)
+            else:  # without the environment: a Mac's Terminal doesn't get it
+                subprocess.run([str(HOME / "sign-in-ai-1.command")] if sys.platform == "darwin" else cmd, stdin=subprocess.DEVNULL, timeout=30)
+            self.assertTrue((home / f"{name}.in").exists())
+            self.assertFalse((BIN / f"{name}.in").exists())
+
+    def test_each_has_its_own_account(self):
+        with mock.patch.object(b, "SETUP", self.s), mock.patch.object(clis, "terminal_command", window), \
+                mock.patch.object(clis.time, "sleep", lambda s, z=time.sleep: z(0.05)):
+            for kind in clis.TOOLS:
+                fake(kind)
+                (BIN / f"{kind}.in").write_text("one@example.com")
+                self.s.check(kind)
+                add = lambda name, own: b.change_ais({"action": "save", "kind": kind, "name": name, "own_account": own})["id"]
+                a, same = add(kind + " 2", True), add(kind + " 3", False)
+                self.assertEqual((b.account_of(a), b.account_of(same), b.account_of(kind)), (a, kind, kind))
+                self.assertNotIn(same, self.s.status())
+                self.s.check(a)
+                self.assertIs(self.s.status()[a]["signed_in"], False)
+                self.assertIn(f"Sign in to {kind} 2", self.s.refused(a, "Not logged in"))
+                self.assertTrue(self.s.status()[kind]["signed_in"])
+                for email, same_as in (("two@example.com", ""), ("One@example.com", clis.TOOLS[kind]["name"])):
+                    (BIN / "next").write_text(email)
+                    self.s.change_account(a)
+                    t = wait(self.s, a)
+                    self.assertEqual((t["account"], t["same_as"], t["error"]), (email, same_as, ""))
+                    self.assertEqual(self.s.status()[kind]["account"], "one@example.com")
+                # A key set on the computer must not take the place of the account.
+                key, home = clis.TOOLS[kind]["keys"][0], clis.TOOLS[kind]["home"]
+                with mock.patch.dict(os.environ, {key: "k"}):
+                    self.assertEqual((self.s.env(a).get(key), self.s.env(kind).get(key)), (None, "k"))
+                self.assertEqual((self.s.env(a)[home], self.s.env(kind).get(home)), (str(self.s.home(a)), None))
+                b.change_ais({"action": "save", "id": a, "kind": kind, "name": kind + " new", "own_account": False})
+                self.assertEqual((b.account_of(a), self.s.status()[a]["name"]), (a, kind + " new"))
+                b.change_ais({"action": "remove", "id": a})
+                self.assertNotIn(a, self.s.status())
+                self.assertFalse(self.s.home(a).exists())
+                self.assertTrue((BIN / f"{kind}.in").exists())
+
+    def test_the_agent_runs_with_its_account(self):
+        with mock.patch.object(b, "SETUP", self.s), mock.patch.object(b, "find_cli", lambda n: n):
+            for kind, ask in (("claude", b.ask_claude), ("codex", b.ask_codex_live), ("codex", b.ask_codex_exec)):
+                a = b.change_ais({"action": "save", "kind": kind, "name": "Second", "own_account": True})["id"]
+                envs = []
+
+                def cli(*args, env=None, **more):
+                    envs.append(env.get(clis.TOOLS[kind]["home"]))
+                    raise InterruptedError
+                with mock.patch.object(b, "run_cli", cli):
+                    for who in (a, kind):
+                        with self.assertRaises(InterruptedError):
+                            ask({"id": "p", "path": str(HOME), "sessions": {}}, "x", {}, agent=who)
+                self.assertEqual(envs, [str(self.s.home(a)), None])
+                b.change_ais({"action": "remove", "id": a})
+
+    def test_a_failed_claude_is_an_error_not_a_reply(self):
+        said = json.dumps({"type": "result", "is_error": True, "session_id": "s1", "result": "Not logged in \u00b7 Please run /login"})
+        p = {"id": "p", "path": str(HOME), "sessions": {}}
+        with mock.patch.object(b, "find_cli", lambda n: n), mock.patch.object(b, "run_cli", return_value=(1, said, "")):
+            with self.assertRaisesRegex(RuntimeError, "^Not logged in"):
+                b.ask_claude(p, "x", {})
+        self.assertEqual(p["sessions"], {"claude": "s1"})  # what it did before the error isn't lost
+
+    def test_one_sign_in_at_a_time(self):
+        fake("codex")
+        self.s.own({"ai-1": {"kind": "codex", "name": "Codex 2"}})
+        self.s.set("codex", doing="signing in")
+        self.s.sign_in("ai-1")
+        self.assertIn("signing in to Codex first", wait(self.s, "ai-1")["error"])
 
     def test_no_change_while_that_ai_works(self):
         from http.client import HTTPConnection
@@ -174,6 +261,12 @@ class Clis(unittest.TestCase):
         with mock.patch.object(b, "SETUP", s), mock.patch.dict(b.WORKERS, {"p": working}):
             self.assertEqual([ask("claude", "sign_out"), ask("claude", "change"), ask("codex", "sign_out")], [409, 409, 200])
         s.sign_out.assert_called_once_with("codex")
+        # One Codex at work doesn't keep you from changing the account of another.
+        two = {"ai-1": {"kind": "codex", "name": "Codex 2", "own_account": True}}
+        working = mock.Mock(lanes={"codex": mock.Mock(busy=True), "ai-1": mock.Mock(busy=False)})
+        with mock.patch.object(b, "SETUP", s), mock.patch.dict(b.WORKERS, {"p": working}), mock.patch.dict(b.CONFIG, {"ais": two}):
+            self.assertEqual([ask("codex", "sign_out"), ask("ai-1", "sign_out"), ask("ai-1", "install"), ask("ai-9", "sign_out")],
+                             [409, 200, 400, 400])
         s.change_account.assert_not_called()
 
     def test_installs_by_itself_only_once(self):
