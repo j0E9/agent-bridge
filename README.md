@@ -8,10 +8,12 @@ A small app on your own computer where a **team of AIs** work together, with one
 - With **auto-relay** on, each reply goes straight to the next AI in the team. Codex proposes a change, Claude reviews it, Codex answers, and so on.
 - Pick a **mode** for each message:
   - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
+  - **Find ideas or opportunities**: a search in six steps, see [Find ideas in steps](#find-ideas-in-steps).
   - **Research or develop an idea**: they look things up on the web, question each other, improve the idea and write the result, with its sources, in a file in the project. Another AI checks it before they stop. Claude and Codex can search the web; models you add can't, so they give their view and leave the facts to the others.
   - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
-- The relay also stops when the **max hops** limit is reached (20 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
+- If the connection is lost, the app tries again after 15 seconds, 1 minute and 3 minutes, and the AI goes on where it was.
+- The relay also stops when the **max hops** limit is reached (30 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
 It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). The installer brings everything the app needs, and the app installs Claude Code and Codex for you.
@@ -70,7 +72,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 ## 3. Use it
 
-**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
+**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea**, **Find ideas or opportunities** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
 
 **Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
 
@@ -90,6 +92,23 @@ If an AI asked you a question, a message without a name answers it. The line nex
 **Messages while they work:** just send. If the AI is busy, your message goes into its current task and it takes it into account at its next step; it doesn't start over. An AI that is free starts right away. **Stop** in an AI's panel stops only that one.
 
 **Example:** *"@Codex @Claude Codex proposes a new start page, Claude reviews it."* Codex replies, the app passes the reply to Claude, and Claude's answer goes back to Codex.
+
+### Find ideas in steps
+
+Use this mode to look for a startup idea, a problem worth solving or a new product. It needs at least two AIs.
+
+1. **Discover:** each AI searches on its own, from a different side (Claude starts with customers and markets, Codex with technology).
+2. **Collect evidence:** each looks into its best finds, with links.
+3. **Question each other:** only now do they see each other's findings.
+4. **Improve the best ideas:** one AI combines the strongest evidence into a shortlist.
+5. **Challenge the shortlist:** each judges every idea on its own.
+6. **Final report:** the answer, the doubts, and a cheap first test for each idea.
+
+- The app keeps them apart, not only their instructions: each works in its own folder with a fresh memory, and a step starts only when everyone has finished the one before. They aren't told where the others work, but the folders aren't locked.
+- "I found no evidence" counts as **unverified**, not as rejected. A rejection needs a source, and the report shows where the AIs disagree.
+- It can still end without a strong idea. Then you get the best leads and what each one lacks. Strict rules in your request, such as "reject everything that already exists", count: leave them out if you want more ideas.
+- All results are in the project's `research` folder, the answer in `final-report.md`.
+- It takes much longer than a normal question (at least ten turns) and uses more of your limits. You can write something in between: everyone in the search gets it. After **Stop**, an error or closing the app, press **Continue the search**.
 
 ### Build your team
 
