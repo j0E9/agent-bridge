@@ -210,6 +210,7 @@ class Steps(Team):
 
         def codex(step, *more):
             if step == "review" and fail:
+                self.until(lambda: get(pid)["research"]["done"] == ["claude"])  # else Claude may not even have started
                 fail.clear()
                 raise RuntimeError("usage limit reached")
             return self.good(step, *more)
