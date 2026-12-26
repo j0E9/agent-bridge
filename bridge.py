@@ -6,7 +6,7 @@ When you (or one agent) send a message to an agent, the bridge runs that agent
 in the project folder, continuing the same session each time: Claude and Codex through
 their command-line tools, other models through llm.py.
 With auto-relay on, each reply is passed to the next agent in the team until one of them
-ends with [DONE], the hop limit is reached, or you press Stop.
+ends with [DONE], a limit you set is reached, or you press Stop.
 
 Runs on Windows, macOS and Linux. Needs Python 3.9+ only; phone access (phone.py)
 also needs the packages cryptography and segno.
@@ -66,7 +66,6 @@ DEFAULT_CONFIG = {
     "host": "127.0.0.1",
     "port": 8765,
     "timeout_minutes": 30,
-    "default_max_hops": 6,
     # Extra arguments; change these if your CLI versions use different flags.
     "claude_args": ["--permission-mode", "acceptEdits"],
     "codex_new_args": ["--sandbox", "workspace-write"],
@@ -123,8 +122,10 @@ ACCESS = {"read": "can read files", "edit": "can read and change files",
 DONE_MARK = "[DONE]"
 ASK_MARK = "[ASK USER]"
 WAIT_MARK = "[WAITING]"
-MODES = ("build", "research", "discuss")
-MAKES = ("build", "research")  # modes in which the agents make files and check each other's work
+FIND_MARK = "[FIND IDEAS]"  # the team wants the search in steps, see research.py
+ANSWER_MARK = "[ANSWER]"  # done, and too small to be checked by a teammate
+MODES = ("auto", "build", "research", "discuss")
+MAKES = ("auto", "build", "research")  # modes in which the agents make files and check each other's work
 
 PREAMBLE = """You are {me}, working on the project "{project}" in the folder {path}.
 You are collaborating with {other} ({others_are}) and the user through Agent Bridge.
@@ -173,6 +174,17 @@ MODE_RULES = {
         "When you need nothing more from {other}, end your reply with the line {done}."
     ),
 }
+# The user didn't choose: the team does, for each part of the work.
+MODE_RULES["auto"] = (
+    "[Mode: The team decides] You and {other} decide what the user's message needs: an answer, research, building, or several "
+    "of these in the order that makes sense. Change over whenever the work needs it, for example research first, then build "
+    "on what you found, then look up what is still open. Don't ask the user which. "
+    "If the user only asks a question or wants an opinion, answer it, change no files, and end with the line " + ANSWER_MARK + ". "
+    "Write or change software only if the user asks for something to be made, changed or fixed; if they only want an idea or "
+    "facts, stop there and offer building as the next step. End with the line {done} only when every part is complete.\n"
+    "For the parts where you build: " + MODE_RULES["build"].split("] ", 1)[1] + "\n"
+    "For the parts where you research: " + MODE_RULES["research"].split("] ", 1)[1].replace(
+        " Don't write software unless the user asks.", "") + "\n")
 # Added in Build mode. The last line of the description tells pulls.py who opened it, also on another computer.
 PULL_RULE = (
     " When code work is finished in a project that is on GitHub (`git remote -v` shows it), open a pull request for it, "
@@ -211,7 +223,9 @@ LIVE_RULE = ("You may get new messages while you work, from the user or {other}.
 # The first task's "don't push" once held up every later task, although the user had moved on.
 LATEST_RULE = ("The user's latest message counts most. A limit such as \"don't push\" holds for the task it was given with; "
                "in a new task follow the usual rules again, unless the user made it a general rule. Limits about money, "
-               "live systems, deleting data or contacting people stay until the user lifts them.")
+               "live systems, deleting data or contacting people stay until the user lifts them. "
+               "The user's request is the go-ahead for all of it: never stop halfway to ask whether to go on, and don't end with "
+               "'shall I continue?'. Do the next step.")
 HAND_OVER = ("[From Agent Bridge] You have worked alone for a while and {other} has nothing to do. If a part of this can be done "
              "at the same time, send it now with a line that starts with {mark}: the goal, the files, and what done means. "
              "Then go on with your part. If it really can't be split, just go on.")
@@ -223,10 +237,34 @@ TOGETHER = ("The user sent this to you and {other} at the same time, and {other}
 LIVE_NOTE = ("(This arrived while you are working. If it changes the current task, adjust now. If it is something "
              "extra, do it as well. If it is a question, answer it in your reply. Don't drop the current task "
              "unless it says so.)")
+# The user writes while they work: the one at work reads it at once, and it stays in the queue until somebody did it.
+QUEUED = ("(This arrived while you are working, and is number {n} in the queue. Does it change, correct or ask about what you "
+          "are doing now? Then act on it now and write a line [TOOK {n}]. If it is a separate task, don't start it: Agent "
+          "Bridge gives it to you as the next step when this work is finished. Don't drop the current task unless it says so.)")
+TOOK = re.compile(r"[ \t]*\[TOOK (\d+)\][ \t]*\n?")
+NEXT = ("(The user wrote this while you worked on the task before. Now it is its turn. If it is already done, only say so in "
+        "one sentence and end with the line " + ANSWER_MARK + ".)")
+FREE = " (Number {n} in the queue. If you are free and it suits you, do it now and write a line [TOOK {n}]; else leave it for later.)"
 DECIDE = ("The user sent this to the whole team and you are the first to read it, so you start: decide with the team who "
           "does what. If it is a quick question or suits one AI, simply answer it or hand it over. Otherwise send each "
           "teammate that can help a {mark} note right now, with the user's goal and a part of its own, and then do your "
           "part. For an idea or research, ask them for their own view or another angle too.")
+# Added to DECIDE when the team chooses the mode.
+FIND_RULE = (" If the user wants you to find startup ideas, products or problems worth solving, and not just a quick list, let "
+             "Agent Bridge run its idea search: end your reply with a line that starts with " + FIND_MARK + " and then the "
+             "user's wish and all their criteria from this chat. Every AI then searches alone first, and they question each "
+             "other. It takes long, so use it only for that, don't start it twice for one request, and don't send notes before "
+             "it. If the user also wants the idea built, you go on with that afterwards.")
+CHECK_IN = ("[From Agent Bridge] The team has exchanged many messages. Compare the user's request with what is done: do what is "
+            "missing, and don't discuss finished things again. If nothing is missing, end with {done}.")
+CLOSING = ("The team has reached its limit of messages, so this is the last turn. Write the final report for the user now: what "
+           "is finished and how to use it, what is missing, and the best next step. Don't start new work, and don't ask "
+           "whether to go on.")
+TAKE_OVER = ("{who} can't go on right now, so its work is yours. Look at what it already did in the project, then finish it. "
+             "Don't hand anything to {who}. This is the message it was working on:\n\n{text}")
+GO_ON = ("The idea search is finished. The report is in {report}. Now go on with the rest of the user's request, the part that "
+         "comes after finding ideas. If the user left the choice to you, take the best supported idea and say why; if they "
+         "want to choose, ask them. The request was:\n\n{text}")
 ONLY_YOU = "The user asked only you: do this yourself, without waiting for or handing work to the others."
 LIVE_TEAM = "(The user wrote this to the whole team. If it concerns a teammate's part, send that teammate a note.)"
 CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: read the file, open the important sources and "
@@ -234,6 +272,11 @@ CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: rea
                     "answer or idea, the main reasons, what is uncertain, and the file's path. End with {done}. "
                     "Check rejections as strictly as recommendations: missing evidence makes an idea unverified, not bad. "
                     "If not, fix it or say exactly what is missing.")
+CONFIRM_AUTO = ("{who} says the work is finished. Check it yourself: for software look at the changes and run the tests, for "
+                "research open the important sources and look for mistakes. Missing evidence makes an idea unverified, not bad. "
+                "Go through the user's request point by point: is anything missing? If you agree, reply with the final summary "
+                "for the user, in the format above, with the paths of the files and the links of pull requests. End with {done}. "
+                "If not, fix it or say exactly what is missing.")
 CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
                 "Go through the user's request point by point: is anything missing? "
                 "If you agree, reply with the final summary for the user, in the format above: everything the team built, "
@@ -265,6 +308,10 @@ SOLO_RULES = {
                  "file in the project: the answer or idea first, then reasons, options, risks, next steps and sources. "),
     "discuss": "[Mode: Discuss] Discuss and plan; don't change files unless the user asked you to. ",
 }
+SOLO_RULES["auto"] = ("[Mode: You decide] Decide what the user's message needs: an answer, research, building, or several of these. "
+                      "Change over whenever the work needs it, without asking. If the user only asks a question, just answer and "
+                      "change no files. For building: " + SOLO_RULES["build"].split("] ", 1)[1]
+                      + "For research: " + SOLO_RULES["research"].split("] ", 1)[1])
 SOLO_ASK = "If a decision truly needs the user, end your reply with the line {ask} followed by one short question. "
 SOLO_LIVE = ("You may get new messages from the user while you work. Take them into account right away along with your "
              "current task, without starting over.")
@@ -293,7 +340,11 @@ PLAIN_WORK = {"build": "Make the changes yourself with your tools. A change exis
                           "improvements. You can't look things up on the web: say so when a fact needs checking, and never "
                           "invent a source. Write to the project's Markdown files only if that is your part.",
               "discuss": "This is a discussion: don't change anything, give your view and your reasons."}
-PLAIN_DONE = {"build": "When the whole task is finished and checked, end your reply with the line {done}.",
+PLAIN_WORK["auto"] = ("Decide what the message needs. A question: just answer, change nothing. Something to make, change or fix: do "
+                      "it yourself with your tools; a change exists only if a tool made it. Research or an idea: give your view, "
+                      "reasons and weak points, say what needs checking, and never invent a source.")
+PLAIN_DONE = {"auto": "When the whole task is finished and checked, end your reply with the line {done}.",
+              "build": "When the whole task is finished and checked, end your reply with the line {done}.",
               "research": "When the result is complete and checked, end your reply with the line {done}.",
               "discuss": "When you need nothing more from your teammates, end your reply with the line {done}."}
 ANSWER_IT = ("(From Agent Bridge: this question hasn't been shown to the user as one. Answer it or do what is needed yourself. "
@@ -1159,29 +1210,61 @@ class Lane:
                     self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
                 else:
                     kind = spec_of(self.agent)["kind"]
+                    self.worker.out.add(self.agent)
                     help_ = SETUP.refused(account_of(self.agent), str(e)) if kind in CLIS else ""
+                    heir = self.heir(job)
                     self.say("user", f"Error: {e}{help_}", "error", sender="bridge")
+                    if heir:
+                        self.say("user", f"{name_of(heir)} takes over from {name_of(self.agent)}.", "info", sender="bridge")
+                        self.worker.lane(heir).deliver(new_job(
+                            "bridge", TAKE_OVER.format(who=name_of(self.agent), text=job["text"]), True, job["mode"],
+                            confirming=job["confirming"], group=job["group"], files=job["files"]))
             finally:
                 self.worker.end()  # before the page sees that the work is over
                 with self.lock:
                     self.job = None
+
+    def took(self, text):
+        """Take the messages the agent says it dealt with ([TOOK n]) out of the queue."""
+        done = {int(n) for n in TOOK.findall(text)}
+        if done:
+            self.worker.unqueue(done)
+        return TOOK.sub("", text) if done else text
+
+    def tell(self, item):
+        """Let the agent at work read a message that is in the queue. "live" if it could."""
+        with self.lock:
+            cur = self.job
+            steer = cur and not cur["holder"].get("stopped") and cur["holder"].get("steer")
+            files = FILES.for_ai(self.pid, item["files"])
+            job = {**new_job("user", item["text"], item["relay"], item["mode"], files=files), "queued": True}
+            text = f"[From the user, while you are working]\n{item['text']}{attach.describe(files)}\n\n{QUEUED.format(n=item['n'])}"
+            if item["to"] == "team":
+                text += "\n" + LIVE_TEAM
+            return "live" if steer and steer(text, job) else "queued"
+
+    def heir(self, job):
+        """Who finishes this agent's work when it fails, so the user doesn't have to restart the team. None if nobody can."""
+        if job.get("step") or not job["relay"] or job["how"] == "only":
+            return None
+        return next(iter(self.others(group=job["group"])), None)
 
     def say(self, to, text, kind="message", sender=None, live=False, changed=None, made=None):
         return add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed, made=made)
 
     @staticmethod
     def sender(job):
-        return "the user" if job["sender"] == "user" else name_of(job["sender"])
+        return {"user": "the user", "bridge": "Agent Bridge"}.get(job["sender"]) or name_of(job["sender"])
 
     def others(self, p=None, group=None):
-        """The teammates (only those in group, if given), starting with the one whose turn is next."""
+        """The teammates that can work (only those in group, if given), starting with the one whose turn is next."""
         team = [a for a in team_of(p or read_project(self.pid) or {}) if not group or a in group]
         i = team.index(self.agent) + 1 if self.agent in team else 0
-        return [a for a in team[i:] + team[:i] if a != self.agent]
+        return [a for a in team[i:] + team[:i] if a != self.agent and a not in self.worker.out]
 
     def rules(self, mode, others=None):
         others = self.others() if others is None else others
-        pull = PULL_RULE if mode == "build" else ""
+        pull = PULL_RULE if mode in ("build", "auto") else ""
         if mode in MAKES:
             painters = [AGENTS[a] for a in others if spec_of(a)["kind"] == "codex"]
             pull += MADE_RULE.replace("{painter}", (
@@ -1229,7 +1312,7 @@ class Lane:
             lead = next(a for a in team_of(p) if a == agent or a in others)
             parts.append(TOGETHER.format(other=name, mark=mark, lead=AGENTS[lead]))
         elif relay and job["how"] == "decide":
-            parts.append(DECIDE.format(mark=mark))
+            parts.append(DECIDE.format(mark=mark) + (FIND_RULE if job["mode"] == "auto" and not local else ""))
         parts.append(REPLY_RULE.format(other="NAME (the teammate)" if many else name))
         system = " ".join(parts)
         if plain:  # it gets its instructions anew each time
@@ -1249,16 +1332,18 @@ class Lane:
 
         def notes(text):
             """Pass notes in the agent's running commentary to the teammates at once."""
+            text = self.took(text)
             for to, note in [] if local else split_notes(text, names):
                 job["handed"] = True
                 if relay and not job["holder"].get("stopped") and self.worker.take_hop():
                     self.pass_on(job, others[names.index(to)], note, kind="note")
 
         def interim(text):
+            text = self.took(text or "")
             if text:
-                self.say("user", text.replace(DONE_MARK, "").strip())
+                self.say("user", text.replace(DONE_MARK, "").replace(ANSWER_MARK, "").strip())
 
-        job["holder"].update(mode=job["mode"], files=older + job["files"], notes=notes, interim=interim, late=self.put,
+        job["holder"].update(mode=job["mode"], files=older + job["files"], notes=notes, interim=interim, late=lambda j: None if j.get("queued") else self.put(j),
                              pull=lambda url: note_pull(self.pid, url, agent))
         nudge = None
         if relay and job["how"] == "decide" and job["mode"] in MAKES and not local:
@@ -1266,7 +1351,7 @@ class Lane:
             nudge.daemon = True
             nudge.start()
         try:
-            reply = self.ask(p, system, message, job)
+            reply = self.took(self.ask(p, system, message, job))
             update_project(self.pid, lambda q: q.setdefault("seen", {}).update({agent: seen}))
         finally:
             if nudge:
@@ -1281,6 +1366,10 @@ class Lane:
         changed = job["holder"].get("changed") if plain and abilities(agent) != ACCESS["read"] and job["mode"] in MAKES else None
         facts = None if changed is None else FACTS.format(
             who=AGENTS.get(agent, "It"), what="changed " + ", ".join(changed[:20]) if changed else "changed no files with its tools")
+        if job["mode"] == "auto" and self.find_ideas(p, job, reply, relay, others):
+            return
+        quick = reply.rstrip().endswith(ANSWER_MARK)
+        reply = reply.replace(ANSWER_MARK, "").strip() + (f"\n{DONE_MARK}" if quick else "")
         waits = reply.rstrip().endswith(WAIT_MARK)
         reply = reply.replace(WAIT_MARK, "").strip() if waits else reply
         busy = [a for a in others if self.worker.lane(a).busy] if waits and relay else []
@@ -1307,7 +1396,7 @@ class Lane:
                      "info", sender="bridge")
             return
         # In Build and Research mode one agent's [DONE] is checked by another before the relay stops.
-        confirm = relay and done and job["mode"] in MAKES and not job.get("confirming")
+        confirm = relay and done and not quick and job["mode"] in MAKES and not job.get("confirming")
         wants_relay = relay and (not done or confirm)
         if wants_relay and self.worker.take_hop():
             text = reply
@@ -1315,7 +1404,7 @@ class Lane:
             if confirm:
                 # The best placed teammate checks: one that can run the tests, else one that can see the files.
                 to = [max(others, key=lambda a: list(ACCESS.values()).index(abilities(a)))]
-                check = CONFIRM_DONE if job["mode"] == "build" else CONFIRM_RESEARCH
+                check = {"auto": CONFIRM_AUTO, "build": CONFIRM_DONE}.get(job["mode"], CONFIRM_RESEARCH)
                 text = reply + "\n\n" + check.format(who=AGENTS[agent], done=DONE_MARK)
             if facts:
                 text += "\n\n" + facts
@@ -1326,8 +1415,32 @@ class Lane:
         self.worker.ends.append(answer)
         if wants_relay and not done:
             self.worker.ends.append(None)
-            self.say("user", "Hop limit reached, so the relay paused. Send a message to continue.",
-                     "info", sender="bridge")
+            if self.worker.closes(others):
+                # Always end with a result, instead of asking the user to write "continue".
+                self.say("user", f"The team reached its limit of messages. {name_of(agent)} writes the final report.",
+                         "info", sender="bridge")
+                self.put(new_job("bridge", CLOSING, False, job["mode"], group=job["group"]))
+
+    def find_ideas(self, p, job, reply, relay, others):
+        """The team wants the search in steps: start it. True if this reply is dealt with."""
+        said, mark, wish = reply.partition(FIND_MARK)
+        if not mark:
+            return False
+        said = said.strip()
+        if said:
+            self.say("user", said)
+        asked = next((m for m in reversed(p["messages"]) if m["from"] == "user"), {"text": job["text"]})
+        text = asked["text"] + (f"\n\n[What {name_of(self.agent)} knows about it from the chat]\n{wish.strip()}" if wish.strip() else "")
+        try:
+            if not relay or job.get("searched"):
+                raise ValueError("it needs a team that works together")
+            self.worker.steps.start(text, asked.get("files"), [a for a in team_of(p) if a == self.agent or a in others], lane=self)
+        except (ValueError, OSError) as e:
+            again = new_job("bridge", f"The idea search can't start now: {e} Do the research yourselves in the normal way.\n\n{job['text']}",
+                            job["relay"], "auto", how=job["how"], group=job["group"])
+            again["searched"] = True
+            self.put(again)
+        return True
 
     def ask(self, project, system, message, job):
         """Run the agent. If only the connection fails, try again a few times instead of leaving the work undone."""
@@ -1362,6 +1475,7 @@ class Lane:
         since = (p.get("seen") or {}).get(agent, len(messages) if p["sessions"].get(agent) else 0)
         out, files, users = [], [], 24000  # the user's own words count most: a teammate retelling them loses half
         small = spec_of(agent).get("service") in LOCAL
+        waiting = {x["n"] for x in p.get("queue") or []}
         for m in reversed(messages[since:]):
             step = m.get("step")  # of a search in steps, only the request and the answer; this session wasn't part of it
             if step and step not in ("request", "final"):
@@ -1377,6 +1491,7 @@ class Lane:
                 continue
             most = max(3000, users) if user else 3000
             text = text if len(text) <= most else text[:most] + " ... (shortened)"
+            text += FREE.format(n=m["n"]) if m["n"] in waiting else ""
             sent = FILES.for_ai(self.pid, m.get("files"))
             files = sent + files
             out.append(f"{name_of(m['from'])} to {name_of(m['to'])}: {text}{attach.describe(sent)}")
@@ -1389,7 +1504,10 @@ class Lane:
     def pass_on(self, job, to, text, shown=None, kind="message", confirming=False, changed=None):
         """Send text to another agent, or a list of them: into its current work if it is busy, else as a new job."""
         lanes = [self.worker.lane(a) for a in (to if isinstance(to, list) else [to])]
-        self.say(to, shown or text, kind, live=any(x.job is not None for x in lanes), changed=changed)
+        shown = shown or text
+        if self.worker.check_in():
+            text += "\n\n" + CHECK_IN.format(done=DONE_MARK)
+        self.say(to, shown, kind, live=any(x.job is not None for x in lanes), changed=changed)
         for lane in lanes:
             lane.deliver(new_job(self.agent, text, job["relay"], job["mode"], confirming=confirming, group=job["group"]))
 
@@ -1411,6 +1529,9 @@ def new_job(sender, text, relay, mode, confirming=False, how=None, group=None, f
 
 
 HAND_OVER_AFTER = 90  # seconds
+# Without a limit from the user, the team checks after this many messages what is missing, and goes on by itself.
+ROUND = {"auto": 30, "build": 30, "research": 14, "discuss": 6}
+ROUNDS = 5  # more rounds after the first; the end of it only guards against AIs that never finish
 
 
 class ProjectWorker:
@@ -1418,6 +1539,10 @@ class ProjectWorker:
         self.pid = pid
         self.steps = research.Steps(self, sys.modules[__name__])
         self.hops = 0  # relays and notes left; shared, so two agents can't multiply them
+        self.size = self.rounds = 0  # messages in a round, and rounds left
+        self.checking = self.closed = False
+        self.turn = threading.Lock()  # one next step at a time
+        self.out = set()  # who failed since the user's last message, so nobody waits for it
         self.lock = threading.Lock()
         self.lanes = {}
         self.open = 0   # jobs waiting or being worked on
@@ -1433,6 +1558,31 @@ class ProjectWorker:
             self.open += 1
 
     def end(self):
+        self.end_job()
+        if not self.open and not (self.ends and self.ends[-1] is None):  # not after Stop or an error nobody could solve
+            self.next()
+
+    def unqueue(self, done):
+        update_project(self.pid, lambda p: p.update({"queue": [x for x in p.get("queue") or [] if x["n"] not in done]}))
+
+    def next(self):
+        """Nobody is working: start with the oldest message that waits in the queue. False if there is none."""
+        with self.turn:
+            queue_ = (read_project(self.pid) or {}).get("queue") or []
+            if self.open or not queue_:
+                return False
+            item = queue_[0]
+            self.unqueue({item["n"]})
+            team = team_of(read_project(self.pid))
+            to = item["to"]
+            to = [a for a in to if a in team] if isinstance(to, list) else to if to in (*team, "all", "team") else "team"
+            short = " ".join(item["text"].split()) or "your files"
+            add_message(self.pid, "bridge", "user", f"Next step: {short[:100]}{'...' if len(short) > 100 else ''}", kind="info")
+            self.submit(to or "team", "user", f"{item['text']}\n\n{NEXT}", item["relay"], item["limit"], item["mode"],
+                        item["files"], fresh=True)
+            return True
+
+    def end_job(self):
         """A job is over. After the last one, mark which message is the final answer, so the user doesn't have to guess."""
         with self.lock:
             self.open -= 1
@@ -1468,9 +1618,34 @@ class ProjectWorker:
     def take_hop(self):
         with self.lock:
             if self.hops <= 0:
-                return False
+                if self.rounds <= 0:
+                    return False
+                self.rounds -= 1
+                self.hops, self.checking = self.size, True
             self.hops -= 1
             return True
+
+    def budget(self, limit, mode):
+        """How many messages the AIs may exchange. limit None: as many as the work needs."""
+        with self.lock:
+            self.size = ROUND[mode]
+            self.hops, self.rounds = (self.size, ROUNDS) if limit is None else (limit, 0)
+            self.checking = False
+            self.closed = limit == 0  # no relay wanted, so there is nothing to sum up either
+            self.out.clear()
+
+    def check_in(self):
+        with self.lock:
+            now, self.checking = self.checking, False
+            return now
+
+    def closes(self, others):
+        """True once, for the last agent at work when the messages are used up: it writes the final report."""
+        if any(self.lane(a).busy for a in others):
+            return False
+        with self.lock:
+            now, self.closed = not self.closed, True
+            return now
 
     def first(self, team):
         """Who reads a message to the whole team first: one that is working, else the first that isn't a small local model."""
@@ -1480,24 +1655,24 @@ class ProjectWorker:
     def able(team):
         return ([a for a in team if spec_of(a).get("service") not in LOCAL] + team)[0]
 
-    def submit(self, target, sender, text, relay, max_hops, mode, files=None):
+    def submit(self, target, sender, text, relay, max_hops, mode, files=None, fresh=False):
         """Send a message. target: "team" (they decide who does what), "all" (everyone starts at once),
         a list (only these agents take part) or one agent (it starts, the relay goes on with the team).
+        fresh: always as a new job, never into one that is just ending.
         Returns how each agent got it."""
-        with self.lock:
-            self.hops = max_hops
+        self.budget(max_hops, mode)
         team = team_of(read_project(self.pid) or {})
         group = how = None
         if target == "team":
-            targets, how = [self.first(team)], "decide"
+            targets, how = [self.able(team) if fresh else self.first(team)], "decide"
         elif target in ("all", "both"):
             targets, how = team, "together"
         elif isinstance(target, list):
             targets, group, how = target, target, "together" if len(target) > 1 else "only"
         else:
             targets = [target]
-        return {a: self.lane(a).deliver(new_job(sender, text, relay, mode, how=how, group=group,
-                                             files=FILES.for_ai(self.pid, files))) for a in targets}
+        jobs = {a: new_job(sender, text, relay, mode, how=how, group=group, files=FILES.for_ai(self.pid, files)) for a in targets}
+        return {a: self.lane(a).put(job) if fresh else self.lane(a).deliver(job) for a, job in jobs.items()}
 
     def stop(self, agent=None):
         if agent is None or agent in self.lanes and self.lanes[agent].job is not None:
@@ -1696,6 +1871,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/api/phone":
             self.send_json(PHONE.status())
         elif path == "/api/setup":
+            SETUP.refresh_limits()
             self.send_json(SETUP.status())
         elif path.startswith("/api/projects/"):
             pid, *more = path.split("/")[3:]
@@ -1937,20 +2113,29 @@ class Handler(BaseHTTPRequestHandler):
                             who = team if everyone else target if isinstance(target, list) else [target]
                             w.steps.check_start(who)
                             add_message(pid, "user", "all" if everyone else who, text, files=files, step="request")
-                            update_project(pid, lambda p: p.update({"mode": "research"}))  # for what comes after it
+                            update_project(pid, lambda p: p.update({"mode": "auto", "picked": "auto"}))  # for what comes after it
                             w.steps.start(text, files, who)
                     except (ValueError, OSError) as e:
                         return self.send_json({"error": str(e)}, 400)
                     return self.send_json({"ok": True})
                 relay = bool(data.get("relay", True))
-                hops = int(data.get("max_hops") or CONFIG["default_max_hops"])
-                mode = data.get("mode") if data.get("mode") in MODES else "build"
-                update_project(pid, lambda p: p.update({"mode": mode}))
+                hops = data.get("max_hops")
+                hops = None if hops in (None, "") else max(0, min(int(hops), 200))
+                mode = data.get("mode") if data.get("mode") in MODES else "auto"
+                update_project(pid, lambda p: p.update({"mode": mode, "picked": mode}))
                 first = w.first(team) if target == "team" else None
                 reached = target if isinstance(target, list) else team if target == "all" else [first or target]
-                add_message(pid, "user", target if target in ("all", "team") or len(reached) > 1 else reached[0], text,
-                            live=any(w.lane(a).job for a in reached), first=first, files=files)
-                how = w.submit(target, "user", text, relay, max(0, min(hops, 50)), mode, files)
+                wait = all(w.lane(a).busy for a in reached)
+                msg = add_message(pid, "user", target if target in ("all", "team") or len(reached) > 1 else reached[0], text,
+                                  live=any(w.lane(a).job for a in reached), first=first, files=files)
+                if wait:  # they read it now, and it is the next step unless they deal with it at once
+                    item = {"n": msg["n"], "text": text, "files": files, "to": target, "relay": relay, "limit": hops, "mode": mode}
+                    update_project(pid, lambda p: p.setdefault("queue", []).append(item))
+                    how = {a: w.lane(a).tell(item) for a in reached}
+                    if not w.open:  # they finished just now
+                        w.next()
+                    return self.send_json({"ok": True, "delivery": how})
+                how = w.submit(target, "user", text, relay, hops, mode, files)
                 return self.send_json({"ok": True, "delivery": how})
             if action == "open":  # a file the AIs made, with the user's own program
                 if self.on_phone:
@@ -1968,6 +2153,13 @@ class Handler(BaseHTTPRequestHandler):
                     worker_for(pid).steps.resume()
                 except (ValueError, OSError) as e:
                     return self.send_json({"error": str(e)}, 400)
+                return self.send_json({"ok": True})
+            if action == "queue":  # take a waiting message out, or go on with the next one
+                w = worker_for(pid)
+                if data.get("remove") is not None:
+                    w.unqueue({data["remove"]})
+                else:
+                    w.next()
                 return self.send_json({"ok": True})
             if action == "stop":
                 agent = data.get("agent") if data.get("agent") in AGENTS else None

@@ -31,9 +31,11 @@ a, mark = sys.argv[1:], pathlib.Path(os.environ.get("{clis.TOOLS[name]['home']}"
 if a == ["--version"]: print("1.0")
 elif a in (["auth", "login"], ["login"]): mark.write_text((here / "next").read_text() if (here / "next").exists() else "")
 elif a in (["auth", "logout"], ["logout"]): mark.unlink()
+elif a[:2] == ["-p", "/usage"]: print(json.dumps({{"result": "Current session: 97% used · 1h of 5h · resets Dec 26, 9:50pm (Asia/Kolkata)\\nCurrent week (all models): 6% used · resets Jan 1, 2027, 7:30pm (X)\\nCurrent week (Opus): 100% used"}}))
 elif a == ["app-server"]:
     for line in sys.stdin:
-        if json.loads(line).get("id") == 2: print(json.dumps({{"id": 2, "result": {{"account": {{"email": mark.read_text()}}}}}}), flush=True)
+        if json.loads(line).get("id") == 2: print(json.dumps({{"id": 2, "result": {{"account": {{"email": mark.read_text()}}, "rateLimits": {{
+            "primary": {{"usedPercent": 24.4, "windowDurationMins": 300, "resetsAt": 1798300000}}, "secondary": {{"usedPercent": 11, "windowDurationMins": 10080}}}}}}}}), flush=True)
 elif a == ["auth", "status"]: print(json.dumps({{"loggedIn": mark.exists(), "email": mark.exists() and mark.read_text()}})); sys.exit(not mark.exists())
 elif a == ["login", "status"]: print("Logged in using ChatGPT" if mark.exists() else "Not logged in"); sys.exit(not mark.exists())
 """, encoding="utf-8")
@@ -103,6 +105,32 @@ class Clis(unittest.TestCase):
         with mock.patch.object(clis, "download", side_effect=OSError("no route")):
             self.s.install("claude")
             self.assertIn("internet", wait(self.s, "claude")["error"])
+
+    def test_how_much_is_left(self):
+        def look(name):
+            end = time.time() + 30
+            while self.s.status()[name]["limits"] is None and time.time() < end:
+                self.s.refresh_limits()
+                time.sleep(0.05)
+            return [(x["name"], x["left"]) for x in self.s.status()[name]["limits"]]
+        for name in ("claude", "codex"):
+            fake(name)
+            (BIN / f"{name}.in").unlink(missing_ok=True)
+            self.s.check(name)
+        self.s.refresh_limits()
+        self.assertEqual({t["asked"] for t in self.s.tools.values()}, {0})  # not signed in, so nothing to ask
+        for name in ("claude", "codex"):
+            (BIN / f"{name}.in").write_text("a@b.c")
+            self.s.check(name)
+        self.assertEqual(look("claude"), [("5 hours", 3), ("Week", 94), ("Week (Opus)", 0)])
+        self.assertEqual(self.s.status()["claude"]["limits"][1]["resets"], "Jan 1, 2027, 7:30pm")
+        self.assertEqual(look("codex"), [("5 hours", 76), ("Week", 89)])
+        self.assertRegex(self.s.status()["codex"]["limits"][0]["resets"], r"^\w+ \d+, \d+:\d\d[ap]m$")
+        self.assertNotIn("asked", self.s.status()["codex"])
+        (BIN / "claude.in").write_text("other@b.c")  # another account: the old numbers go
+        self.s.check("claude")
+        self.assertIsNone(self.s.status()["claude"]["limits"])
+        self.assertEqual((clis.claude_limits("You use an API key"), clis.codex_limits({"rateLimits": {}})), ([], []))
 
     def test_sees_who_is_signed_in(self):
         for name in clis.TOOLS:

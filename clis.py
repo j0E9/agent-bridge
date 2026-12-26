@@ -31,6 +31,7 @@ TOOLS = {
               "home": "CODEX_HOME", "keys": ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")},
 }
 INSTALL_MINUTES = 20
+LIMITS_MINUTES = 5  # how old the shown limits may get
 SIGN_IN_MINUTES = 15
 
 
@@ -104,6 +105,48 @@ def signed_in(name, exe, env=None):
 
 def codex_account(exe, env=None):
     """`codex login status` doesn't say whose account it is, but its app server does."""
+    return str((codex_ask(exe, env, "account/read", {"refreshToken": False}).get("account") or {}).get("email") or "")
+
+
+def limits(kind, exe, env=None):
+    """How much of its limits an account has left: [{"name": "Week", "left": 94, "resets": "Jan 1, 7:30pm"}].
+    Both only tell percentages, not tokens. Asking is free. Empty if it doesn't say, for example with an API key."""
+    try:
+        if kind == "claude":
+            r = run([exe, "-p", "/usage", "--output-format", "json", "--no-session-persistence"], env=env)
+            return claude_limits(json.loads(r.stdout)["result"])
+        return codex_limits(codex_ask(exe, env, "account/rateLimits/read", {"excludeResetCreditDetails": True}))
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        return []
+
+
+def claude_limits(text):
+    out = []
+    for what, which, used, rest in re.findall(r"(?m)^Current (session|week)(?: \(([^)]*)\))?: (\d+)% used(.*)$", text):
+        name = "Week" if what == "week" else "5 hours"
+        if which and which != "all models":
+            name += f" ({which})"
+        resets = re.search(r"resets ([^(\n]+)", rest)
+        out.append({"name": name, "left": max(0, 100 - int(used)), "resets": resets[1].strip() if resets else ""})
+    return out
+
+
+def codex_limits(said):
+    out = []
+    for w in (said["rateLimits"].get("primary"), said["rateLimits"].get("secondary")):
+        if not w or w.get("usedPercent") is None:
+            continue
+        minutes = w.get("windowDurationMins") or 0
+        name = {1440: "Day", 10080: "Week"}.get(minutes) or (f"{round(minutes / 60)} hours" if 0 < minutes < 1440 else
+                                                              f"{round(minutes / 1440)} days" if minutes else "Limit")
+        t = time.localtime(w["resetsAt"]) if w.get("resetsAt") else None
+        out.append({"name": name, "left": max(0, 100 - round(w["usedPercent"])), "resets": t and (
+            time.strftime("%b ", t) + f"{t.tm_mday}, {t.tm_hour % 12 or 12}:{t.tm_min:02}{'pm' if t.tm_hour > 11 else 'am'}") or ""})
+    return out
+
+
+def codex_ask(exe, env, method, params):
+    """One question to Codex's app server. {} if there is no answer."""
     proc = None
     try:
         proc = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -112,13 +155,13 @@ def codex_account(exe, env=None):
         timer.start()
         try:
             for m in ({"id": 1, "method": "initialize", "params": {"clientInfo": {"name": "agent_bridge", "version": "1"}}},
-                      {"method": "initialized"}, {"id": 2, "method": "account/read", "params": {"refreshToken": False}}):
+                      {"method": "initialized"}, {"id": 2, "method": method, "params": params}):
                 proc.stdin.write(json.dumps(m) + "\n")
             proc.stdin.flush()
             for line in proc.stdout:
                 said = json.loads(line)
                 if said.get("id") == 2:
-                    return str(((said.get("result") or {}).get("account") or {}).get("email") or "")
+                    return said.get("result") or {}
         finally:
             timer.cancel()
     except (OSError, ValueError, AttributeError):
@@ -131,7 +174,7 @@ def codex_account(exe, env=None):
                     pipe.close()
                 except OSError:
                     pass
-    return ""
+    return {}
 
 
 def stop(proc):
@@ -207,7 +250,7 @@ class Setup:
     @staticmethod
     def new(kind, name, home=None):
         return {"kind": kind, "name": name, "home": home, "doing": "", "note": "", "error": "", "signed_in": None,
-                "account": "", "checked": False}
+                "account": "", "checked": False, "limits": None, "asked": 0}
 
     def status(self):
         with self.lock:
@@ -215,6 +258,7 @@ class Setup:
         out, seen = {}, {}
         for k, t in tools.items():
             t["own"] = bool(t.pop("home"))
+            t.pop("asked")
             t["installed"] = bool(shutil.which(t["kind"]))
             who = (t["kind"], t["account"].lower())
             t["same_as"] = seen.get(who, "") if t["account"] else ""
@@ -289,7 +333,27 @@ class Setup:
         kind = self.status()[name]["kind"]
         exe = shutil.which(kind)
         ok, account = signed_in(kind, exe, self.env(name)) if exe else (None, "")
-        self.set(name, signed_in=ok, account=account, checked=True)
+        with self.lock:
+            same = name in self.tools and self.tools[name]["account"] == account
+        self.set(name, signed_in=ok, account=account, checked=True, **({} if same and ok else {"limits": None, "asked": 0}))
+
+    def refresh_limits(self):
+        """Look again at what is left, in the background, for those signed in. Called when the page asks."""
+        for name in list(self.tools):
+            with self.lock:
+                t = self.tools.get(name)
+                if not t or not t["signed_in"] or t["doing"] or time.time() - t["asked"] < LIMITS_MINUTES * 60:
+                    continue
+                t["asked"] = time.time()
+                kind, account = t["kind"], t["account"]
+
+            def look(name=name, kind=kind, account=account):
+                exe = shutil.which(kind)
+                found = limits(kind, exe, self.env(name)) if exe else []
+                with self.lock:
+                    if name in self.tools and self.tools[name]["account"] == account:  # not of the account before
+                        self.tools[name]["limits"] = found
+            threading.Thread(target=look, daemon=True).start()
 
     def check_all(self):
         for name in list(self.tools):

@@ -6,14 +6,15 @@ A small app on your own computer where a **team of AIs** work together, with one
 
 - Send a message to one AI or to the whole team. The app runs them in the project's folder.
 - With **auto-relay** on, each reply goes straight to the next AI in the team. Codex proposes a change, Claude reviews it, Codex answers, and so on.
-- Pick a **mode** for each message:
-  - **Build together** (default): they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
+- You don't have to choose what kind of work it is. In the default mode, **Let the team decide**, they answer, research or build, whatever each part needs, and change over by themselves. They can also start the [idea search](#find-ideas-in-steps) and then build the result. To limit them to one kind of work, pick another **mode**:
+  - **Build together**: they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
   - **Find ideas or opportunities**: a search in six steps, see [Find ideas in steps](#find-ideas-in-steps).
   - **Research or develop an idea**: they look things up on the web, question each other, improve the idea and write the result, with its sources, in a file in the project. Another AI checks it before they stop. Claude and Codex can search the web; models you add can't, so they give their view and leave the facts to the others.
   - **Discuss only**: they talk and plan without changing files. One `[DONE]` stops the relay.
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
 - If the connection is lost, the app tries again after 15 seconds, 1 minute and 3 minutes, and the AI goes on where it was.
-- The relay also stops when the **max hops** limit is reached (30 in Build, 14 in Research, 6 in Discuss; notes between them count too) or when you press **Stop**.
+- They go on until the work is finished, without asking you to continue. After many messages (30, or 14 in Research and 6 in Discuss) the app has them check what is still missing. If they still aren't finished after six such rounds, they stop with a report of what works and what is missing. **Max messages** sets a lower limit; **Stop** ends it at once.
+- If an AI can't go on, for example because its usage limit is reached, a teammate takes over its work.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
 It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). The installer brings everything the app needs, and the app installs Claude Code and Codex for you.
@@ -72,7 +73,7 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 ## 3. Use it
 
-**Start from nothing:** click **Start something new**, type your idea or question, and choose **Research it or develop the idea**, **Find ideas or opportunities** or **Build it**. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
+**Start from nothing:** click **Start something new**, type your idea or question, and leave **Let the team decide** or choose what they should do. Under **Folder**, choose where its files go: the app makes a new folder for the project inside it and remembers your choice. Then the team starts.
 
 **Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
 
@@ -89,7 +90,9 @@ Then write messages in the chat and press **Enter** to send (Shift+Enter starts 
 
 If an AI asked you a question, a message without a name answers it. The line next to the names always shows where your message will go.
 
-**Messages while they work:** just send. If the AI is busy, your message goes into its current task and it takes it into account at its next step; it doesn't start over. An AI that is free starts right away. **Stop** in an AI's panel stops only that one.
+**Messages while they work:** just send. The AI at work reads your message at once. If it changes the current work, it acts on it now. A separate task waits under **Next steps** above the send button and starts by itself when the work is finished, or a free teammate takes it. You can remove a step there. The list survives closing the app; after **Stop** or an error, press **Start now**. An AI that is free and that you mention starts right away. **Stop** in an AI's panel stops only that one.
+
+**How much is left:** at the top left, Claude and Codex show how much of their limits is left, usually for 5 hours and for the week. Point at it to see when it starts again. Both tell a percentage, not a number of tokens, and it can be a few minutes old. Models you add don't tell what is left, and the phone doesn't show it.
 
 **Example:** *"@Codex @Claude Codex proposes a new start page, Claude reviews it."* Codex replies, the app passes the reply to Claude, and Claude's answer goes back to Codex.
 
@@ -173,11 +176,11 @@ Your phone can't call your computer directly from another network. So both call 
 - **You can see which answer counts.** When the work is over, the answer is marked **Final answer** in green, with a **Copy answer** button, and the AIs' talk is folded away above it. If the work stopped early, the chat says there is no final answer yet.
 - **Attach pictures and files** with **Attach files**, by pasting a picture, or by dropping files on the window. A message can have 10 files of up to 25 MB each. Claude and Codex open them on your computer. Other AIs get pictures and text files in the message; one that can't see pictures is told to ask a teammate. The files are kept in `~/.agent-bridge/files/`, not in your project. On a phone this needs version 1.11.0 or newer of the phone app.
 - **Get pictures, videos, PDFs and other files.** Ask for one in Build or Research mode. The team saves it in the project folder and it shows up in the chat: pictures, videos and sound play right there, and every file has **Open** and **Save**. Codex can create pictures from a description; Claude and Codex make PDFs, documents and simple videos (moving text, slides, charts) with the tools on your computer. Realistic AI video needs a separate service. The chat shows the file as it is now, so an old message shows the new version if the team changes the file. Saving on a phone needs version 1.12.0 or newer of the phone app.
-- **Finished work becomes a pull request.** In **Build together**, when the project is on GitHub, the AIs put their work on a branch, send it to GitHub, open a pull request and give you the link. They don't merge it unless you ask. Write "no pull request" if you don't want one.
+- **Finished work becomes a pull request.** When the project is on GitHub, the AIs put their work on a branch, send it to GitHub, open a pull request and give you the link. They don't merge it unless you ask. Write "no pull request" if you don't want one.
 - **Pull requests** (at the top of a project) lists the project's newest pull requests on GitHub, each with a **Created by** tag: Claude, Codex, another AI, you or someone else. The app notes when an AI opens one. For older ones it goes by the signature in the text, so one that an AI opened without a signature shows your name. It needs GitHub's [`gh` tool](https://cli.github.com), which Agent Bridge doesn't install: get it there, then run `gh auth login` once in a terminal.
 - **Replies are written for you, not for programmers.** They start with the result, then say what was built, how it works and what was checked. Details meant for the other AI are folded away, and long reports go in a Markdown file in the project.
 - **Diagrams:** when you ask for one, or when software or a process is hard to understand without it, the AI adds a flowchart (`mermaid` syntax) and the app draws it. Anything the app can't draw is shown as text.
-- **Every hop uses your Claude, Codex or cloud usage.** Local models are free. Lower the hop limit if you want to keep usage down.
+- **Every message between the AIs uses your Claude, Codex or cloud usage.** Local models are free. Set **Max messages** if you want to keep usage down.
 - **All AIs can work at the same time in one project.** Local models share your computer's memory, so several large ones may be slow. They are told to split the files between them and tell each other who edits what, but nothing locks the files. Use Git, and mention one AI at a time if you want strict turns.
 - **Your data** (projects and chat history) is stored in `~/.agent-bridge/`.
 - **The app only listens on your own computer** (127.0.0.1) unless you turn on phone access. Then only phones you connected can use it. With **From anywhere** it also stays connected to your relay.
@@ -190,7 +193,6 @@ Edit `~/.agent-bridge/config.json` and restart the app:
 |---|---|---|
 | `port` | `8765` | Port the app runs on |
 | `timeout_minutes` | `30` | Stop an AI after this long with no activity. There is no limit while it keeps working |
-| `default_max_hops` | `6` | Default relay limit |
 | `claude_args` | `["--permission-mode", "acceptEdits"]` | Extra arguments for `claude` |
 | `codex_new_args` | `["--sandbox", "workspace-write"]` | Extra arguments when starting a Codex session. With anything other than `--sandbox` here, Codex runs through `codex exec` and can't take messages while it works |
 | `codex_resume_args` | `[]` | Extra arguments when continuing a Codex session |

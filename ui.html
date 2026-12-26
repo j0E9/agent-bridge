@@ -111,6 +111,11 @@
   #steps { display:flex; flex-wrap:wrap; gap:6px 14px; align-items:center; padding:8px 18px; border-bottom:1px solid var(--line); font-size:12px; color:var(--muted); }
   #steps[hidden] { display:none; } #steps .on { color:var(--text); font-weight:600; } #steps .did::before { content:"\2713 "; } #steps .did { color:#2e9e6b; }
   #steps button { padding:3px 10px; font-size:12px; }
+  #queue { margin-bottom:8px; font-size:13px; max-height:22vh; overflow:auto; } #queue[hidden] { display:none; }
+  #queue div { display:flex; align-items:center; gap:8px; padding:3px 0; color:var(--muted); }
+  #queue span { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; } #queue button { padding:2px 9px; font-size:12px; margin:0; }
+  .left { display:flex; align-items:center; gap:6px; margin-top:4px; } .left i { flex:0 0 46px; height:5px; border-radius:3px; background:var(--line); overflow:hidden; }
+  .left i u { display:block; height:100%; background:#2e9e6b; } .left.low i u { background:#e0a800; } .left.none i u { background:var(--err); }
   .setup .item { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:8px 0; font-size:13px; text-align:left; }
   .setup .item span { flex:1 1 90px; min-width:0; overflow-wrap:anywhere; } .setup .item button { margin:0; }
   .setup .item.wide span { flex-basis:100%; } #aiGet { color:var(--codex); }
@@ -233,13 +238,14 @@
   <footer id="composer" hidden>
     <div id="names" hidden></div>
     <textarea id="text" rows="3" placeholder="Write a message, or paste a proposal... (Enter to send, Shift+Enter for a new line)"></textarea>
+    <div id="queue" hidden></div>
     <div id="picked" class="files picked"></div>
     <div id="tags"></div>
     <div class="row">
-      <label class="opt" title="Build: they write, test and review code together until it works. Find ideas: each searches alone first, then they question each other's findings, in 6 steps. Research: they look things up, develop the idea and write it down. Discuss: they only talk and plan.">Mode
-        <select id="mode"><option value="build">Build together</option><option value="explore">Find ideas or opportunities</option><option value="research">Research or develop an idea</option><option value="discuss">Discuss only</option></select></label>
+      <label class="opt" title="Let the team decide: they research, build or just answer, whatever your message needs, and change over by themselves. Build: they write, test and review code together until it works. Find ideas: each searches alone first, then they question each other's findings, in 6 steps. Research: they look things up, develop the idea and write it down. Discuss: they only talk and plan.">Mode
+        <select id="mode"><option value="auto">Let the team decide</option><option value="build">Build together</option><option value="explore">Find ideas or opportunities</option><option value="research">Research or develop an idea</option><option value="discuss">Discuss only</option></select></label>
       <label class="opt"><input type="checkbox" id="relay" checked> Auto-relay between them</label>
-      <label class="opt">Max hops <input type="number" id="hops" min="0" max="50" value="20"></label>
+      <label class="opt" title="Leave it empty and they go on by themselves until the work is finished. A number limits how many messages they send each other, to save usage.">Max messages <input type="number" id="hops" min="0" max="200" placeholder="auto"></label>
       <button type="button" id="attach" title="Add pictures or files. You can also paste a picture or drop files here.">Attach files</button>
       <button class="primary" id="send">Send</button>
       <button id="stop" title="Stop all">Stop</button>
@@ -253,7 +259,7 @@
   <button type="button" id="newAttach">Attach files</button>
   <div id="newPicked" class="files picked"></div>
   <label class="cli">What should they do? <select id="newMode">
-    <option value="research">Research it or develop the idea</option><option value="explore">Find ideas or opportunities (6 steps, takes longer)</option><option value="build">Build it</option></select></label>
+    <option value="auto">Let the team decide</option><option value="research">Research it or develop the idea</option><option value="explore">Find ideas or opportunities (6 steps, takes longer)</option><option value="build">Build it</option></select></label>
   <label class="cli">Name <input id="newName" maxlength="50" placeholder="automatic"></label>
   <label class="cli">Folder <input id="newFolder" required spellcheck="false" autocomplete="off"></label>
   <div class="cli" id="newWhere">The app makes a new folder for this project inside it.</div>
@@ -316,7 +322,6 @@ function color(id) {
 }
 const list = a => a.length < 2 ? a.join("") : a.slice(0, -1).join(", ") + " and " + a[a.length - 1];
 let current = null, shown = 0, asked = null, justOpened = false;
-const HOPS = {build: 30, explore: 14, research: 14, discuss: 6};
 
 async function api(path, body, wait = 8000) {
   const r = await fetch(path, body ? {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)}
@@ -779,13 +784,16 @@ function markAnswers(p, mayFold) {
     fresh.before(box); box.append(...talk);
   });
   // Say so when the work ended without an answer.
-  const ended = rounds[rounds.length - 1].filter(m => isAI(m.from) || /^Error|stopped\.$|^Hop limit/.test(m.text)).pop();
+  const ended = rounds[rounds.length - 1].filter(m => isAI(m.from) || /^Error|stopped\.$|^Hop limit|takes over from/.test(m.text)).pop();
   let note = $("unfinished");
   if (note) note.remove();
   if (idle && !finals.length && ended && (ended.from === "bridge" || ended.to !== "user")) {
     note = document.createElement("div");
     note.id = "unfinished"; note.className = "state";
-    note.innerHTML = "<b>No final answer yet.</b> The work stopped before it was finished. Write <b>continue</b> to go on.";
+    note.innerHTML = `<b>No final answer yet.</b> The work stopped before it was finished. <button type="button" class="primary">Go on</button>`;
+    const pid = current, b = note.querySelector("button");
+    b.onclick = () => { b.disabled = true; api(`/api/projects/${pid}/send`, {to: "team", text: "Go on where you stopped.", relay: true, mode: $("mode").value === "explore" ? "auto" : $("mode").value})
+      .then(() => { if (pid === current) refresh(); }, e => { alert(e.message); b.disabled = false; }); };
     thread.appendChild(note);
   }
   return fresh;
@@ -824,11 +832,13 @@ async function refresh() {
   if (p.team.some(a => !NAMES[a])) await loadProjects(); // added on another screen
   drawTeam(p);
   drawSteps(p.research);
+  drawQueue(p.queue || [], p.status === "idle");
   $("status").textContent = p.status === "idle" ? "" : p.status;
   working = p.working.map(w => ({...w, offset: Date.now() / 1000 - w.now}));
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
   const opening = justOpened;
-  if (justOpened) { justOpened = false; $("mode").value = p.mode || "build"; $("mode").onchange(); }
+  if (justOpened) { justOpened = false; // The team decides, unless you chose something else since that is possible. Discuss stays: it means "change nothing".
+    $("mode").value = p.picked || (p.mode === "discuss" ? "discuss" : "auto"); $("hops").value = ""; $("mode").onchange(); }
   let first = null, last = null;
   for (const m of p.messages.slice(shown)) {
     if (shown === 0) $("thread").innerHTML = "";
@@ -858,6 +868,23 @@ async function refresh() {
   else toBottom();
 }
 
+// Messages sent while they work: read at once, and done as the next step.
+let queueDrawn = "";
+function drawQueue(q, idle) {
+  const box = $("queue"), now = JSON.stringify([current, q.map(x => x.n), idle]);
+  if (now === queueDrawn) return;
+  queueDrawn = now;
+  box.hidden = !q.length;
+  box.innerHTML = `<div><b>Next steps</b><span>${idle ? "waiting" : "start by themselves when the current work is finished"}</span>` +
+    (idle ? `<button type="button" class="primary" data-go>Start now</button>` : "") + "</div>" +
+    q.map((x, i) => `<div>${i + 1}.<span title="${esc(x.text)}">${esc(x.text || "your files")}</span><button type="button" data-n="${x.n}" aria-label="Remove this step">Remove</button></div>`).join("");
+  const pid = current;
+  box.querySelectorAll("button").forEach(b => b.onclick = () => {
+    b.disabled = true; queueDrawn = "";
+    api(`/api/projects/${pid}/queue`, b.dataset.n ? {remove: +b.dataset.n} : {}).then(refresh, e => { alert(e.message); refresh(); });
+  });
+}
+
 // The steps of a search for ideas, and a button to go on after a stop.
 let stepsDrawn = "", stepsOpen = false;
 function drawSteps(r) {
@@ -880,7 +907,7 @@ const touch = matchMedia("(pointer: coarse)").matches; // no Shift key there, so
 function hint() {
   const {to, outside} = target(), direct = Array.isArray(to) ? to : [to];
   const busy = working.filter(w => to === "team" || to === "all" || direct.includes(w.agent)).map(w => NAMES[w.agent]);
-  $("text").placeholder = (busy.length ? `Add to what ${list(busy)} ${busy.length > 1 ? "are" : "is"} doing now...`
+  $("text").placeholder = (busy.length ? `Write more: ${list(busy)} ${busy.length > 1 ? "read" : "reads"} it now, and it's done now or as the next step...`
     : asked && asked === to ? `Answer ${NAMES[asked]}'s question...` : "Write a message. Type @ to choose who it's for...") +
     (touch ? "" : " (Enter to send, Shift+Enter for a new line)");
   const n = Array.isArray(to) ? to.length : to === "team" || to === "all" ? team.length : 1;
@@ -1081,9 +1108,9 @@ async function send() {
   const say = what => { $("send").textContent = what || "Send"; };
   try {
     const files = await picked.send(pid, say);
-    await api(`/api/projects/${pid}/send`, {to, text, files, relay:$("relay").checked, max_hops:+$("hops").value, mode:$("mode").value});
+    await api(`/api/projects/${pid}/send`, {to, text, files, relay:$("relay").checked, max_hops: $("hops").value, mode:$("mode").value});
     if ($("text").value.trim() === text) $("text").value = "";
-    if ($("mode").value === "explore" && !stepsOpen) { $("mode").value = "research"; $("mode").onchange(); } // the next message is about the result
+    if ($("mode").value === "explore" && !stepsOpen) { $("mode").value = "auto"; $("mode").onchange(); } // the next message is about the result
     picked.clear(); follow = true; hint(); refresh();
   } catch (err) { alert(err.message); }
   sending = $("send").disabled = false;
@@ -1091,7 +1118,7 @@ async function send() {
 $("send").onclick = send;
 $("mode").onchange = () => {
   const own = $("mode").value === "explore"; // these steps have no relay and no hops
-  $("hops").value = HOPS[$("mode").value]; $("hops").disabled = $("relay").disabled = own; hint();
+  $("hops").disabled = $("relay").disabled = own; hint();
 };
 // Enter sends; Shift+Enter starts a new line. Leave Enter alone while an input method is composing text.
 $("text").onkeydown = e => {
@@ -1171,7 +1198,7 @@ $("newForm").onsubmit = async e => {
     const p = newMade || await api("/api/projects", {new: true, name, team: who, folder: $("newFolder").value});
     newMade = p; // if a file or the message fails, trying again doesn't make a second project
     const files = await newPicked.send(p.id, what => { $("newGo").textContent = what || "Start"; });
-    await api(`/api/projects/${p.id}/send`, {to: "team", text, files, relay: true, max_hops: HOPS[mode], mode});
+    await api(`/api/projects/${p.id}/send`, {to: "team", text, files, relay: true, mode});
     $("newText").value = $("newName").value = ""; $("newBox").close(); $("relay").checked = true; newPicked.clear(); newMade = null;
     open(p.id);
   } catch (err) { $("newErr").textContent = err.message; }
@@ -1312,6 +1339,9 @@ $("options").onclick = () => { document.body.classList.toggle("options"); if (fo
 let setupTimer, setupDrawn = "";
 function drawSetup(j) {
   clearTimeout(setupTimer);
+  const left = t => !t.limits ? "" : !t.limits.length ? "<br>Doesn't say how much is left" : t.limits.map(l =>
+    `<span class="left${l.left < 5 ? " none" : l.left < 25 ? " low" : ""}" title="${l.resets ? "Starts again " + esc(l.resets) : ""}"><i><u style="width:${l.left}%"></u></i>${esc(l.name)}: ${l.left}% left</span>`).join("") +
+    (t.limits.some(l => l.left < 25 && l.resets) ? t.limits.filter(l => l.left < 25 && l.resets).map(l => `<br>${esc(l.name)} starts again ${esc(l.resets)}`).join("") : "");
   const all = Object.entries(j), row = ([k, t]) => {
     const act = (a, label, main) => `<button data-setup="${a}" data-name="${k}"${main ? ' class="primary"' : ""}>${label}</button>`;
     const [text, button] = t.doing === "installing" ? ["Installing. This can take a few minutes.", ""]
@@ -1321,7 +1351,7 @@ function drawSetup(j) {
       : !t.installed ? ["Not installed", act("install", "Install " + t.name, 1)]
       : !t.checked ? ["Checking...", ""]
       : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + esc(t.name), 1)]
-      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}${t.same_as ? `<br><b class="no">Same email as ${esc(t.same_as)}</b>` : ""}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
+      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}${t.same_as ? `<br><b class="no">Same email as ${esc(t.same_as)}</b>` : ""}${left(t)}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
     return `<div class="item${t.note || t.error ? " wide" : ""}"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
       `${t.error ? `<br><b class="no">${esc(t.error)}</b>` : ""}</small></span>${button}</div>`;
   };
@@ -1342,7 +1372,7 @@ function drawSetup(j) {
       } catch (e) { alert(e.message); watchSetup(); }
     });
   }
-  setupTimer = setTimeout(watchSetup, all.some(([, t]) => t.doing || !t.checked) ? 1500 : 15000);
+  setupTimer = setTimeout(watchSetup, all.some(([, t]) => t.doing || !t.checked || t.signed_in && !t.limits) ? 1500 : 15000);
 }
 let accountOf = "";
 function openAccount(k, t) {
