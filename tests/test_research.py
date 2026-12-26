@@ -144,7 +144,7 @@ class Steps(Team):
         self.assertIn("final-report.md", finals[0]["text"])
         self.assertEqual(finals[0]["made"][0]["name"], "final-report.md")
         # The agents' own sessions stay as they were, and the mode is ready for questions about the result.
-        self.assertEqual((p["sessions"], p["mode"]), ({"claude": "old-claude", "codex": "old-codex"}, "research"))
+        self.assertEqual((p["sessions"], p["mode"]), ({"claude": "old-claude", "codex": "old-codex"}, "auto"))
 
     def test_nobody_moves_on_before_everyone_is_ready(self):
         for key in ("discovery", "challenge"):
@@ -315,7 +315,7 @@ class Parts(unittest.TestCase):
 class Relay(Team):
     """What changed for Build, Research and Discuss."""
 
-    def relay(self, claude, codex, mode="build", to="team", text="go", pid=None):
+    def relay(self, claude, codex, mode="build", to="team", text="go", pid=None, limit=9):
         left = {"claude": list(claude), "codex": list(codex)}
 
         def act(step, work, message, holder, agent):
@@ -323,7 +323,7 @@ class Relay(Team):
             return a(holder) if callable(a) else a
         self.act = {"claude": act, "codex": act}
         pid = pid or self.project()
-        post(pid, "send", to=to, text=text, mode=mode, relay=True, max_hops=9)
+        post(pid, "send", to=to, text=text, mode=mode, relay=True, max_hops=limit)
         self.until(lambda: self.log and get(pid)["status"] == "idle")
         time.sleep(0.1)
         return get(pid)
@@ -380,13 +380,13 @@ class Relay(Team):
             last = self.turns(None, "claude")[-1]
             self.assertEqual((last["message"].count("The connection was lost"), last["session"]), (1, "claude-new"))
             self.log.clear()
-            p = self.relay([broken] * 3, [])
+            p = self.relay([broken] * 3, [], to=["claude"])
             self.assertEqual((len(self.log), p["messages"][-1]["kind"]), (3, "error"))
 
             def limit(holder):
                 raise RuntimeError("You've reached your usage limit")
             self.log.clear()
-            self.relay([limit], [])
+            self.relay([limit], [], to=["claude"])
             self.assertEqual(len(self.log), 1)
         with mock.patch.object(b, "TRY_AGAIN", (30,)):  # Stop also ends the waiting
             pid = self.project()
@@ -395,6 +395,162 @@ class Relay(Team):
             self.until(lambda: any("Trying again" in m["text"] for m in get(pid)["messages"]))
             post(pid, "stop")
             self.until(lambda: get(pid)["status"] == "idle", 3)
+
+    def test_goes_on_without_the_user(self):
+        chat = [f"part {i}" for i in range(9)]
+        with mock.patch.dict(b.ROUND, build=4), mock.patch.object(b, "ROUNDS", 2):
+            # No limit: after a round the app has them check what is missing, and they go on.
+            p = self.relay([*chat[:4], "all done [DONE]"], [*chat[:4], "right [DONE]"], limit=None)
+            self.assertEqual([m["from"] for m in p["messages"] if m["kind"] == "info"], [])
+            self.assertEqual(sum("exchanged many messages" in x["message"] for x in self.log), 2)
+            self.assertFalse(any("exchanged many messages" in m["text"] for m in p["messages"]))
+            self.assertEqual([m["text"] for m in p["messages"] if m.get("final")], ["right [DONE]"])
+            # They never finish: it ends with a report, not with a question.
+            self.log.clear()
+            p = self.relay(["talk"] * 7 + ["Here is what works."], ["talk"] * 6, limit="")
+            self.assertIn("this is the last turn", self.log[-1]["message"])
+        self.assertEqual((len(self.log), p["messages"][-1]["text"], p["messages"][-1].get("final")), (14, "Here is what works.", True))
+        self.log.clear()
+        p = self.relay(["one", "three", "report"], ["two"], limit=2)  # the user's own limit still counts
+        self.assertEqual((len(self.log), p["messages"][-1]["text"]), (4, "report"))
+        self.log.clear()
+        p = self.relay(["just me"], [], limit=0)
+        self.assertEqual((len(self.log), p["messages"][-1]["text"]), (1, "just me"))
+
+    def test_a_teammate_takes_over(self):
+        def limit(holder):
+            raise RuntimeError("You've reached your usage limit")
+        p = self.relay(["Part one is ready, now you.", "I finished it. [DONE]"], [limit], text="Build the shop")
+        last = self.log[-1]
+        self.assertEqual(last["agent"], "claude")
+        self.assertIn("Codex can't go on right now", last["message"])
+        self.assertIn("Part one is ready", last["message"])
+        self.assertEqual([m["kind"] for m in p["messages"][-3:]], ["error", "info", "message"])
+        self.assertTrue(p["messages"][-1]["final"])
+        # Nobody left: it stops. With the user's next message everyone may try again.
+        self.log.clear()
+        p = self.relay([limit], [limit])
+        self.assertEqual((len(self.log), p["messages"][-1]["kind"]), (2, "error"))
+        self.assertFalse(any("takes over" in m["text"] for m in p["messages"][-1:]))
+        self.log.clear()
+        self.relay(["your turn", "ok [DONE]"], ["did it [DONE]"], pid=p["id"])
+        self.assertEqual([x["agent"] for x in self.log], ["claude", "codex", "claude"])
+
+    def test_the_team_decides(self):
+        pid = self.project()
+        p = self.relay(["It is blue.\n[ANSWER]"], [], mode="auto", pid=pid)  # a question: nobody has to check it
+        self.assertEqual((len(self.log), p["messages"][-1]["final"], p["picked"]), (1, True, "auto"))
+        self.assertNotIn("[ANSWER]", p["messages"][-1]["text"])
+        said = self.log[0]["system"]
+        for part in ("The team decides", "finished, working code", "give the link of each source", "[FIND IDEAS]", "gh pr create"):
+            self.assertIn(part, said)
+        self.log.clear()
+        p = self.relay(["Built and tested. [DONE]"], ["I checked it. [DONE]"], mode="auto")
+        self.assertIn("open the important sources", self.log[-1]["message"])
+
+    def test_the_team_starts_the_search_and_builds_the_result(self):
+        did = []
+
+        def claude(step, work, message, holder, agent):
+            if step == "final-report":
+                return self.good(step, work, message, holder, agent) + "\n[GO ON]"
+            if step:
+                return self.good(step, work, message, holder, agent)
+            did.append(message)
+            return ["We search first.\n[FIND IDEAS] An idea for India, low cost.", "Built O1. [DONE]"][len(did) - 1]
+        self.act["claude"] = claude
+        self.act["codex"] = lambda step, *a: self.good(step, *a) if step else "Checked. [DONE]"
+        pid = self.project()
+        post(pid, "send", to="team", text="Find an idea and build it", mode="auto")
+        self.until(lambda: len(did) == 2 and get(pid)["status"] == "idle", 20)
+        first = self.turns("discovery")
+        self.assertEqual(len(first), 2)
+        self.assertTrue(all("Find an idea and build it" in x["message"] and "low cost" in x["message"] for x in first))
+        self.assertIn("final-report.md", did[1])
+        p = get(pid)
+        self.assertEqual((p["research"]["status"], p["mode"], p["messages"][-1]["text"]), ("done", "auto", "Checked. [DONE]"))
+        self.assertFalse(any("[FIND" in m["text"] or "[GO ON]" in m["text"] for m in p["messages"]))
+        # It can't start: they research in the normal way, and don't ask again in circles.
+        self.log.clear()
+        one = self.project()
+        self.act["claude"] = lambda *a: "[FIND IDEAS] x" if len(self.log) < 3 else "ok [DONE]"
+        with mock.patch.object(research.Steps, "check_start", side_effect=ValueError("no.")):
+            post(one, "send", to="team", text="ideas", mode="auto")
+            self.until(lambda: len(self.log) > 3 and get(one)["status"] == "idle")
+        self.assertIn("can't start now", self.log[1]["message"])
+
+    def test_the_queue(self):
+        go, got = threading.Event(), []
+
+        def claude(step, work, message, holder, agent):
+            if "FIRST" in message:
+                holder["steer"] = lambda text, job: got.append(text) or True
+                go.wait(10)
+                n = re.search(r"\[TOOK (\d+)\]", got[0])[1]
+                return f"First is ready, in blue.\n[TOOK {n}]\n[DONE]"
+            return "Ready too. [DONE]"
+        self.act = {"claude": claude, "codex": lambda *a: "Checked. [DONE]"}
+        pid = self.project()
+        post(pid, "send", to="team", text="FIRST", mode="build")
+        self.until(lambda: b.WORKERS[pid].lanes["claude"].job and b.WORKERS[pid].lanes["claude"].job["holder"].get("steer"))
+        for text in ("make it blue", "then a second page", "not this", "and a third page"):
+            self.assertEqual(post(pid, "send", to="team", text=text, mode="auto")[1]["delivery"], {"claude": "live"})
+        self.assertEqual(len(got), 4)  # it read all of them at once
+        q = get(pid)["queue"]
+        self.assertEqual([x["text"] for x in q], ["make it blue", "then a second page", "not this", "and a third page"])
+        post(pid, "queue", remove=q[2]["n"])
+        go.set()
+        self.until(lambda: get(pid)["status"] == "idle" and not get(pid)["queue"])
+        p = get(pid)
+        self.assertEqual([m["text"] for m in p["messages"] if m["kind"] == "info"], ["Next step: then a second page", "Next step: and a third page"])
+        started = [x["message"] for x in self.turns(None, "claude") if "Now it is its turn" in x["message"]]
+        self.assertEqual(len(started), 2)
+        self.assertEqual(sum(bool(m.get("final")) for m in p["messages"]), 3)
+        self.assertFalse(any("[TOOK" in m["text"] for m in p["messages"]))
+
+    def test_a_free_teammate_takes_a_waiting_task(self):
+        go = threading.Event()
+
+        def claude(step, work, message, holder, agent):
+            if "FIRST" in message:
+                holder["steer"] = lambda text, job: True
+                go.wait(10)
+                holder["steer"] = None
+                holder["notes"]("[TO CODEX] please check")
+                self.until(lambda: self.turns(None, "codex"))
+                time.sleep(0.2)
+            return "Ready. [DONE]"
+
+        def codex(step, work, message, holder, agent):
+            n = re.search(r"SECOND.*?\[TOOK (\d+)\]", message, re.S)
+            return f"I did the second one.\n[TOOK {n[1]}]" if n else "Checked. [DONE]"
+        self.act = {"claude": claude, "codex": codex}
+        pid = self.project()
+        post(pid, "send", to="team", text="FIRST", mode="build")
+        self.until(lambda: b.WORKERS[pid].lanes["claude"].job and b.WORKERS[pid].lanes["claude"].job["holder"].get("steer"))
+        post(pid, "send", to="team", text="SECOND", mode="build")
+        go.set()
+        self.until(lambda: get(pid)["status"] == "idle")
+        p = get(pid)
+        self.assertEqual((p["queue"], [m["text"] for m in p["messages"] if "Next step" in m["text"]]), ([], []))
+
+    def test_the_queue_waits_after_stop_and_restart(self):
+        self.gate["claude", None] = threading.Event()  # can't take messages while it works
+        self.act = {"claude": lambda *a: "ok [DONE]", "codex": lambda *a: "ok [DONE]"}
+        pid = self.project()
+        post(pid, "send", to="claude", text="one", mode="build")
+        self.until(lambda: self.log)
+        self.assertEqual(post(pid, "send", to="claude", text="two", mode="build")[1]["delivery"], {"claude": "queued"})
+        post(pid, "stop")
+        self.until(lambda: get(pid)["status"] == "idle")
+        time.sleep(0.2)
+        self.assertEqual((len(self.log), len(get(pid)["queue"])), (1, 1))
+        b.WORKERS.pop(pid)  # the app was closed and opened again
+        self.gate.clear()
+        post(pid, "queue")
+        self.until(lambda: get(pid)["status"] == "idle" and len(self.log) > 1)
+        self.assertIn("two", self.log[1]["message"])
+        self.assertEqual(get(pid)["queue"], [])
 
     def test_rules_reach_them(self):
         self.relay(["ok [DONE]"], ["ok [DONE]"])

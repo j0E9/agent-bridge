@@ -52,7 +52,8 @@ STEPS = [
         "manufacture a winner. The user doesn't see the files in `team`, so say what is in them instead of naming them. "
         "If nothing is well supported, say so plainly, and still give the strongest unverified leads, "
         "what each one lacks, and the cheapest first test. If the user asked for files with certain names, put them in a "
-        "folder named 'deliver' inside your folder.")},
+        "folder named 'deliver' inside your folder. If the request also asks for something that comes after finding ideas, such "
+        "as building the best one, don't do that here: end your reply with the line [GO ON], and the team goes on with it.")},
 ]
 LAST = len(STEPS) - 1
 ANGLES = {
@@ -77,6 +78,7 @@ Rules:
 - Not finding evidence is not evidence against something: call it UNVERIFIED. A competitor or an existing technology alone is no reason to reject either: something cheaper, simpler, more reliable or for a forgotten group can be a real opportunity, unless the user's request rules that out.
 - Don't contact anyone, buy anything or ask the user questions: note open questions in the file.
 - {reply}"""
+GO_MARK = "[GO ON]"
 REPLY = ("Your reply is shown to the user only, not to teammates. Write at most 120 plain words: what you found, "
          "and what surprised you. No [DONE], no notes to teammates.")
 REPLY_LAST = ("Your reply is the final answer to the user, who may not be a specialist: plain words, about 300 words at most. "
@@ -160,16 +162,17 @@ class Steps:
     def active(self):
         return any(x.job is not None and x.job.get("step") for x in list(self.worker.lanes.values()))
 
-    def check_start(self, team):
+    def check_start(self, team, lane=None):
         if len(team) < 2:
             raise ValueError("Finding ideas in steps needs at least two AIs, so they can question each other. "
                              "Add one with Team, or choose Research.")
-        if self.worker.open:
+        if self.worker.open if lane is None else any(x.busy for x in list(self.worker.lanes.values()) if x is not lane):
             raise ValueError("The team is still working. Wait until it's done, or press Stop first.")
 
-    def start(self, text, files, team):
+    def start(self, text, files, team, lane=None):
+        """lane: the one whose agent asked for the search, and is about to end its turn."""
         with self.lock:
-            self.check_start(team)
+            self.check_start(team, lane)
             p = self.app.read_project(self.pid)
             top = Path(p["path"]) / "research"
             day = time.strftime("%Y-%m-%d")
@@ -327,7 +330,9 @@ class Steps:
                 # There is no later step to give this to.
                 message = "[From the user]\n" + "\n\n".join(x["text"] + self.describe(x["files"]) for x in extra[job["seen"]:])
                 job["seen"] = len(extra)
-        reply = reply.replace(app.DONE_MARK, "").replace(app.WAIT_MARK, "").strip()
+        go_on = run["step"] == LAST and GO_MARK in reply
+        for mark in (app.DONE_MARK, app.WAIT_MARK, app.ANSWER_MARK, GO_MARK):
+            reply = reply.replace(mark, "").strip()
         if run["step"] == LAST:
             self.deliver(run, work)
             reply += f"\n\nThe full report: `{run['folder']}/final-report.md`"
@@ -336,6 +341,11 @@ class Steps:
         else:
             app.add_message(self.pid, agent, "user", reply or f"Finished: {step['title']}.", step=step["key"])
         self.finished(run["id"], agent)
+        if go_on:  # finding ideas was only the first part of the request
+            self.worker.budget(None, "auto")
+            lane.put(app.new_job("bridge", app.GO_ON.format(report=f"{run['folder']}/final-report.md", text="\n\n".join(
+                [run["request"], *(x["text"] for x in self.state()["extra"])])),
+                                 True, "auto", how="decide", group=run["team"]))
 
     def missing(self, run, agent, step, work, reply):
         """(what is wrong with the result or None, whether the step can't go on like that)"""
