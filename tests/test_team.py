@@ -460,7 +460,7 @@ class Team(Base):
         got = []
         real, b.run_cli, find, b.find_cli = b.run_cli, None, b.find_cli, lambda n: n
 
-        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False):
+        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False, env=None):
             got.append((cmd, prompt))
             holder["close"] = lambda: None
             return 0, json.dumps({"type": "result", "result": "ok", "session_id": f"s{len(got)}"}), ""

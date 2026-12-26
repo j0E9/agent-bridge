@@ -186,6 +186,7 @@
 <aside>
   <h1 class="brand"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNTYgMjU2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkFnZW50IEJyaWRnZSI+PGRlZnM+PGxpbmVhckdyYWRpZW50IGlkPSJiZyIgeDE9IjAiIHkxPSIwIiB4Mj0iMCIgeTI9IjEiPjxzdG9wIG9mZnNldD0iMCIgc3RvcC1jb2xvcj0iIzJhMmEyNyIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzE2MTYxNSIvPjwvbGluZWFyR3JhZGllbnQ+PGxpbmVhckdyYWRpZW50IGlkPSJhcmNoIiB4MT0iMCIgeTE9IjAiIHgyPSIxIiB5Mj0iMCI+PHN0b3Agb2Zmc2V0PSIwIiBzdG9wLWNvbG9yPSIjZTA4YTU1Ii8+PHN0b3Agb2Zmc2V0PSIuNSIgc3RvcC1jb2xvcj0iI2I5OTNkNiIvPjxzdG9wIG9mZnNldD0iMSIgc3RvcC1jb2xvcj0iIzZmYTBlZiIvPjwvbGluZWFyR3JhZGllbnQ+PC9kZWZzPjxyZWN0IHdpZHRoPSIyNTYiIGhlaWdodD0iMjU2IiByeD0iNTgiIGZpbGw9InVybCgjYmcpIi8+PHBhdGggZD0iTTQ0IDE3MCBIMjEyIiBzdHJva2U9IiNlY2VjZWEiIHN0cm9rZS1vcGFjaXR5PSIuMTgiIHN0cm9rZS13aWR0aD0iOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PHBhdGggZD0iTTY2IDE1NiBRMTI4IDI0IDE5MCAxNTYiIGZpbGw9Im5vbmUiIHN0cm9rZT0idXJsKCNhcmNoKSIgc3Ryb2tlLXdpZHRoPSIxOCIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIi8+PGNpcmNsZSBjeD0iOTciIGN5PSIxMDYiIHI9IjgiIGZpbGw9IiNlY2VjZWEiLz48Y2lyY2xlIGN4PSIxMjgiIGN5PSI5MCIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjE1OSIgY3k9IjEwNiIgcj0iOCIgZmlsbD0iI2VjZWNlYSIvPjxjaXJjbGUgY3g9IjY2IiBjeT0iMTY0IiByPSIyOCIgZmlsbD0iI2UwOGE1NSIvPjxjaXJjbGUgY3g9IjE5MCIgY3k9IjE2NCIgcj0iMjgiIGZpbGw9IiM2ZmEwZWYiLz48Y2lyY2xlIGN4PSI2NiIgY3k9IjE2NCIgcj0iMTEiIGZpbGw9IiMxNjE2MTUiIGZpbGwtb3BhY2l0eT0iLjM1Ii8+PGNpcmNsZSBjeD0iMTkwIiBjeT0iMTY0IiByPSIxMSIgZmlsbD0iIzE2MTYxNSIgZmlsbC1vcGFjaXR5PSIuMzUiLz48L3N2Zz4=" alt="" width="26" height="26">Agent Bridge <small id="ver" class="cli"></small></h1>
   <div class="cli setup" id="clis"></div>
+  <button id="accountAdd" class="pc-only">Add account</button>
   <h2>Projects</h2>
   <button id="newBtn" class="primary">Start something new</button>
   <div id="projects"></div>
@@ -282,6 +283,8 @@
   <label class="for-llm">Address <input id="aiUrl" placeholder="https://..." spellcheck="false"></label>
   <label class="for-llm" id="aiKeyRow">API key <input id="aiKey" type="password" autocomplete="off" spellcheck="false"></label>
   <div class="cli for-llm"><a id="aiGet" target="_blank" rel="noopener"></a></div>
+  <label class="for-cli">Account <select id="aiAccount">
+    <option value="own">Its own account</option><option value="">The same as this computer's</option></select></label>
   <label>Model <input id="aiModel" list="aiModels" autocomplete="off" spellcheck="false"><datalist id="aiModels"></datalist></label>
   <div class="cli for-llm"><button type="button" id="aiFind">Show models</button> <span id="aiFound"></span></div>
   <label class="for-cli">Effort <select id="aiEffort"></select></label>
@@ -1098,7 +1101,7 @@ function drawTeam(p) {
 }
 const MAY = {read: "reads files", edit: "changes files", full: "changes files, runs commands"};
 function about(a) {
-  if (a.kind !== "llm") return a.builtin ? "command-line tool" : `${NAMES[a.kind]}${a.model ? ", " + a.model : ""}`;
+  if (a.kind !== "llm") return a.builtin ? "command-line tool" : `${NAMES[a.kind]}${a.model ? ", " + a.model : ""}${a.own_account ? ", its own account" : ""}`;
   const s = services[a.service] || {};
   return `${s.local ? "local" : "cloud"}: ${s.name}, ${a.model}`;
 }
@@ -1181,22 +1184,26 @@ function drawAIs() {
     (a.builtin || onPhone ? "" : `<button data-edit="${a.id}">Edit</button><button data-drop="${a.id}">Remove</button>`) + "</div>").join("");
   $("aiList").querySelectorAll("[data-edit]").forEach(b => b.onclick = () => editAI(ais.find(a => a.id === b.dataset.edit)));
   $("aiList").querySelectorAll("[data-drop]").forEach(b => b.onclick = () => {
-    if (confirm(`Remove ${NAMES[b.dataset.drop]} from Agent Bridge? Its messages stay in the chats.`))
-      api("/api/ais", {action: "remove", id: b.dataset.drop}).then(() => { loadProjects(); refresh(); }, e => alert(e.message));
+    const own = ais.find(a => a.id === b.dataset.drop).own_account;
+    if (confirm(`Remove ${NAMES[b.dataset.drop]} from Agent Bridge? Its messages stay in the chats.` +
+        (own ? " It is signed out here, and its own memory of the chats is deleted. The account itself stays." : "")))
+      api("/api/ais", {action: "remove", id: b.dataset.drop}).then(() => { loadProjects(); refresh(); watchSetup(); }, e => alert(e.message));
   });
 }
-function editAI(a) {
+function editAI(a, kind) {
   editing = a;
-  $("aiTitle").textContent = a ? "Change " + a.name : "Add an AI";
+  $("aiTitle").textContent = a ? "Change " + a.name : kind ? "Add an account" : "Add an AI";
   const opt = ([k, v]) => `<option value="${k}">${esc(v.name)}</option>`, all = Object.entries(services);
   $("aiService").innerHTML = `<optgroup label="On this computer (free, private)">${all.filter(([, v]) => v.local).map(opt).join("")}</optgroup>` +
     `<optgroup label="Cloud">${all.filter(([, v]) => !v.local).map(opt).join("")}</optgroup>` +
     `<optgroup label="Another one of"><option value="claude">Claude Code</option><option value="codex">Codex</option></optgroup>`;
-  $("aiService").value = a ? (a.kind === "llm" ? a.service : a.kind) : "ollama";
-  $("aiService").disabled = !!a;
+  $("aiService").value = a ? (a.kind === "llm" ? a.service : a.kind) : kind || "ollama";
+  $("aiService").disabled = $("aiAccount").disabled = !!a;
+  $("aiAccount").value = a ? (a.own_account ? "own" : "") : "own";
   $("aiModel").value = a ? a.model || "" : ""; $("aiName").value = a ? a.name : ""; $("aiKey").value = "";
   $("aiAccess").value = a && a.access || "edit"; $("aiContext").value = a && a.context || "";
   serviceChanged();
+  if (kind) suggestName();
   if (a && a.kind === "llm") $("aiUrl").value = a.url;
   if (a) $("aiEffort").value = a.effort || "";
   $("aiBox").showModal();
@@ -1221,7 +1228,8 @@ function serviceChanged() {
 }
 function noteAccess() {
   const k = $("aiService").value, s = services[k];
-  $("aiNote").textContent = (!s ? "Uses the same sign-in, with its own model and its own memory of the chat."
+  $("aiNote").textContent = (!s ? ($("aiAccount").value ? `After saving, press "Sign in to ${$("aiName").value || "..."}" at the top left. If your browser is still signed in to your other account, sign out there first. Use only your own accounts.`
+      : "Uses the same sign-in, with its own model and its own memory of the chat.")
     : s.local ? "Runs on this computer. The better the model and its tool support, the more it can do."
     : "The messages and the project files it reads are sent to this service, which may charge you.") +
     (s && $("aiAccess").value === "full" ? " Careful: its commands are not checked by a reviewer and can reach your whole computer." : "");
@@ -1237,8 +1245,18 @@ async function findModels(quiet) {
   } catch (e) { if (k === $("aiService").value) $("aiFound").textContent = e.message; }
 }
 $("aiAdd").onclick = () => editAI(null);
+$("accountAdd").onclick = () => editAI(null, "codex");
+let suggested = "";
+function suggestName() { // Codex 2, Codex 3...
+  const k = $("aiService").value;
+  if (editing || $("aiName").value && $("aiName").value !== suggested) return;
+  let n = 2;
+  while (ais.some(a => !a.removed && a.name.toLowerCase() === `${NAMES[k]} ${n}`.toLowerCase())) n++;
+  $("aiName").value = suggested = services[k] ? "" : `${NAMES[k]} ${n}`;
+  noteAccess();
+}
 $("aiCancel").onclick = () => $("aiBox").close();
-$("aiService").onchange = serviceChanged; $("aiAccess").onchange = noteAccess; $("aiFind").onclick = () => findModels();
+$("aiService").onchange = () => { serviceChanged(); suggestName(); }; $("aiAccount").onchange = $("aiName").oninput = noteAccess; $("aiAccess").onchange = noteAccess; $("aiFind").onclick = () => findModels();
 $("aiModel").onchange = () => { // suggest a name
   if (!$("aiName").value) $("aiName").value = $("aiModel").value.split("/").pop().split(":")[0].replace(/[^\w .+-]/g, "").slice(0, 24);
 };
@@ -1248,10 +1266,10 @@ $("aiForm").onsubmit = async e => {
   try {
     const j = await api("/api/ais", {action: "save", id: editing ? editing.id : "", kind: isLlm ? "llm" : k, service: k,
       url: $("aiUrl").value, key: $("aiKey").value, model: $("aiModel").value, name: $("aiName").value,
-      effort: isLlm ? "" : $("aiEffort").value, access: $("aiAccess").value, context: $("aiContext").value});
+      effort: isLlm ? "" : $("aiEffort").value, own_account: !isLlm && !!$("aiAccount").value, access: $("aiAccess").value, context: $("aiContext").value});
     $("aiKey").value = ""; $("aiBox").close();
     if (!editing && current) await api(`/api/projects/${current}/team`, {team: [...team, j.id]}); // it joins the open project
-    await loadProjects(); refresh();
+    await loadProjects(); refresh(); watchSetup();
   } catch (err) { $("aiErr").textContent = err.message; $("aiErr").scrollIntoView({block: "nearest"}); }
 };
 
@@ -1270,10 +1288,11 @@ function drawSetup(j) {
     const [text, button] = t.doing === "installing" ? ["Installing. This can take a few minutes.", ""]
       : t.doing === "signing out" ? ["Signing out...", ""]
       : t.doing ? ["Signing in.", act("sign_in_again", "Open again") + act("cancel", "Cancel")]
+      : !t.installed && t.own ? [`Install ${esc(NAMES[t.kind])} first`, ""]
       : !t.installed ? ["Not installed", act("install", "Install " + t.name, 1)]
       : !t.checked ? ["Checking...", ""]
-      : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + t.name, 1)]
-      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
+      : t.signed_in === false ? ["Not signed in", act("sign_in", "Sign in to " + esc(t.name), 1)]
+      : t.signed_in ? [`<b class="ok">Ready</b>${t.account ? "<br>" + esc(t.account) : ""}${t.same_as ? `<br><b class="no">Same email as ${esc(t.same_as)}</b>` : ""}`, act("account", "Account")] : ["Installed", act("sign_in", "Sign in")];
     return `<div class="item${t.note || t.error ? " wide" : ""}"><span><b>${esc(t.name)}</b><br><small class="cli">${text}${t.note ? "<br>" + esc(t.note) : ""}` +
       `${t.error ? `<br><b class="no">${esc(t.error)}</b>` : ""}</small></span>${button}</div>`;
   };
@@ -1299,11 +1318,11 @@ function drawSetup(j) {
 let accountOf = "";
 function openAccount(k, t) {
   accountOf = k;
-  const site = {claude: "Claude", codex: "ChatGPT"}[k];
+  const site = {claude: "Claude", codex: "ChatGPT"}[t.kind];
   $("accountTitle").textContent = t.name + " account";
   $("accountNow").textContent = t.account ? "Signed in as " + t.account : "Signed in";
   $("accountNote").textContent = `If your browser is still signed in to ${site} with the old account, sign out there first. ` +
-    `This changes the account for ${t.name} on this whole computer, also outside Agent Bridge. Your projects and chats stay.`;
+    (t.own ? `This changes only ${t.name}.` : `This changes the account for ${t.name} on this whole computer, also outside Agent Bridge.`) + " Your projects and chats stay.";
   $("accountErr").textContent = "";
   $("accountBox").showModal();
 }

@@ -34,6 +34,13 @@ To run it without installing, use `agent-bridge-windows.exe`, `agent-bridge-maco
 
 **To change the account,** press **Account** next to Claude or Codex, then **Change account**. The same sign-in window opens, where you sign in with the other account. If your browser is still signed in with the old account, sign out on the Claude or ChatGPT website first. **Sign out** is there too, for when you stop using a computer. Both wait until that AI isn't working, and they change the account for the whole computer, not only for Agent Bridge.
 
+**To use more than one account at the same time,** for example two Codex accounts and one Claude:
+
+1. Press **Add account** at the top left, choose Codex or Claude Code, and give it a name such as *Codex 2*.
+2. Press **Sign in to Codex 2**. If your browser is still signed in to your other account, sign out on that website first. The app warns you if two of them have the same email.
+
+Each one is a teammate of its own: they can work at the same time, and you can write to one with `@Codex 2`. Changing or signing out one doesn't touch the others. An added account starts with default settings, so your own Claude Code or Codex settings, skills and connected tools don't apply to it. The app never moves work to another account by itself when one reaches its limit. Use only your own accounts, and not to get around usage limits: the terms of OpenAI and Anthropic don't allow that.
+
 Other AIs: press **Add an AI**. To change a key later, press **Edit** next to the AI. For cloud services there is a link to the page where you sign in and get a key; for Ollama and LM Studio, a link to get the program.
 
 ## 2. Start the app
@@ -89,7 +96,7 @@ If an AI asked you a question, a message without a name answers it. The line nex
 1. On the computer, click **Add an AI** under **AIs** and pick a service:
    - **On this computer (free, private):** [Ollama](https://ollama.com) or [LM Studio](https://lmstudio.ai). Start it first; the app then lists the models you have.
    - **Cloud:** OpenAI, Google Gemini, OpenRouter, DeepSeek, Groq, Mistral, xAI, or any other service with an "OpenAI-compatible" address. You need an API key from that service: click the **Sign in to ... to get a key** link, make a key there and paste it. The service may charge you.
-   - **Another Claude or Codex** with a different model, using the sign-in you already have.
+   - **Another Claude or Codex**, with its own account or the one you already have, and its own model if you like.
 2. Choose what it may do: read files, change files, or also run commands.
 3. Click **Team** at the top of a project to choose who takes part. New AIs join the open project by themselves.
 

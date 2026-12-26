@@ -3,6 +3,7 @@
 Installing runs each maker's own install script, downloaded from its official address. The scripts need
 no Node.js and no administrator, and check what they download. Signing in opens a terminal window with the
 AI's own sign-in command, so Agent Bridge never sees a password.
+An added Claude or Codex can have its own account: it then keeps its sign-in in a folder of its own.
 Python standard library only.
 """
 import json
@@ -23,9 +24,11 @@ import llm
 WINDOWS = sys.platform == "win32"
 TOOLS = {
     "claude": {"name": "Claude", "site": "Claude", "script": "https://claude.ai/install", "shell": "bash",
-               "login": ["auth", "login"], "status": ["auth", "status"], "logout": ["auth", "logout"]},
+               "login": ["auth", "login"], "status": ["auth", "status"], "logout": ["auth", "logout"],
+               "home": "CLAUDE_CONFIG_DIR", "keys": ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")},
     "codex": {"name": "Codex", "site": "ChatGPT", "script": "https://chatgpt.com/codex/install", "shell": "sh",
-              "login": ["login"], "status": ["login", "status"], "logout": ["logout"]},
+              "login": ["login"], "status": ["login", "status"], "logout": ["logout"],
+              "home": "CODEX_HOME", "keys": ("CODEX_API_KEY", "CODEX_ACCESS_TOKEN")},
 }
 INSTALL_MINUTES = 20
 SIGN_IN_MINUTES = 15
@@ -47,8 +50,9 @@ def add_folders():
     os.environ["PATH"] = os.pathsep.join([p for p in path if p] + [str(f) for f in folders() if str(f) not in path])
 
 
-def clean_env():
-    """The packed Linux app points programs at its own libraries, which breaks other programs."""
+def clean_env(kind=None, home=None):
+    """The packed Linux app points programs at its own libraries, which breaks other programs.
+    With home, the AI uses the account in that folder, not the computer's, nor a key set on the computer."""
     env = dict(os.environ)
     for name in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH"):
         before = env.pop(name + "_ORIG", None)
@@ -56,6 +60,10 @@ def clean_env():
             env.pop(name, None)
         if before:
             env[name] = before
+    if home:
+        for name in TOOLS[kind]["keys"]:
+            env.pop(name, None)
+        env[TOOLS[kind]["home"]] = str(home)
     return env
 
 
@@ -71,15 +79,15 @@ def hidden():
     return {"creationflags": subprocess.CREATE_NO_WINDOW} if WINDOWS else {}
 
 
-def run(cmd, timeout=40):
+def run(cmd, timeout=40, env=None):
     return subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", timeout=timeout, env=clean_env(), **hidden())
+                          errors="replace", timeout=timeout, env=env or clean_env(), **hidden())
 
 
-def signed_in(name, exe):
+def signed_in(name, exe, env=None):
     """Whether it's signed in (None if the command can't tell), and the account's email if it says so."""
     try:
-        r = run([exe, *TOOLS[name]["status"]])
+        r = run([exe, *TOOLS[name]["status"]], env=env)
     except (OSError, subprocess.SubprocessError):
         return None, ""
     if name == "claude":
@@ -91,15 +99,15 @@ def signed_in(name, exe):
     said = (r.stdout + r.stderr).lower()
     if "not logged in" in said:
         return False, ""
-    return (True, codex_account(exe)) if r.returncode == 0 and "logged in" in said else (None, "")
+    return (True, codex_account(exe, env)) if r.returncode == 0 and "logged in" in said else (None, "")
 
 
-def codex_account(exe):
+def codex_account(exe, env=None):
     """`codex login status` doesn't say whose account it is, but its app server does."""
     proc = None
     try:
         proc = subprocess.Popen([exe, "app-server"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                text=True, encoding="utf-8", errors="replace", env=clean_env(), **hidden())
+                                text=True, encoding="utf-8", errors="replace", env=env or clean_env(), **hidden())
         timer = threading.Timer(20, stop, (proc,))
         timer.start()
         try:
@@ -160,15 +168,18 @@ def done_file(name, folder):
     return Path(folder) / f"sign-in-{name}.done"
 
 
-def terminal_command(name, exe, folder):
-    """The command that opens a terminal window for signing in, and the keywords to start it with."""
-    title, login = f"Sign in to {TOOLS[name]['name']}", TOOLS[name]["login"]
+def terminal_command(name, exe, folder, kind=None, title=None, home=None):
+    """The command that opens a terminal window for signing in, and the keywords to start it with.
+    On Windows the window gets the environment it is started with; elsewhere the script sets it."""
+    tool = TOOLS[kind or name]
+    title, login = f"Sign in to {title or tool['name']}", tool["login"]
     if WINDOWS:
         # The window closes by itself after signing in, and stays open to show what went wrong.
         line = f'title {title}& call "{exe}" {" ".join(login)} || pause'
         return f'cmd.exe /d /s /c "{line}"', {"creationflags": subprocess.CREATE_NEW_CONSOLE}
     script, done = Path(folder) / f"sign-in-{name}.command", done_file(name, folder)
-    script.write_text(f"#!/bin/sh\necho {shlex.quote(title)}\n{shlex.join([exe, *login])} && echo 'Done. You can close this window.' "
+    own = f"unset {' '.join(tool['keys'])}\nexport {tool['home']}={shlex.quote(str(home))}\n" if home else ""
+    script.write_text(f"#!/bin/sh\n{own}echo {shlex.quote(title)}\n{shlex.join([exe, *login])} && echo 'Done. You can close this window.' "
                       "|| echo 'That did not work. See the message above.'\n"
                       f"touch {shlex.quote(str(done))}\nprintf 'Press Enter to close. '\nread -r _\n",
                       encoding="utf-8")
@@ -181,7 +192,8 @@ def terminal_command(name, exe, folder):
         found = shutil.which(term)
         if found:
             return [found, *args, str(script)], {}
-    raise RuntimeError(f"No terminal program was found. Open one and run: {shlex.join([exe, *login])}")
+    raise RuntimeError(f"No terminal program was found. Open one and run: "
+                       + (f"{tool['home']}={shlex.quote(str(home))} " if home else "") + shlex.join([exe, *login]))
 
 
 class Setup:
@@ -190,15 +202,70 @@ class Setup:
     def __init__(self, folder):
         self.folder = Path(folder)
         self.lock = threading.Lock()
-        self.tools = {k: {"doing": "", "note": "", "error": "", "signed_in": None, "account": "", "checked": False} for k in TOOLS}
+        self.tools = {k: self.new(k, v["name"]) for k, v in TOOLS.items()}  # the computer's accounts, then the added ones
+
+    @staticmethod
+    def new(kind, name, home=None):
+        return {"kind": kind, "name": name, "home": home, "doing": "", "note": "", "error": "", "signed_in": None,
+                "account": "", "checked": False}
 
     def status(self):
         with self.lock:
-            return {k: {**t, "name": TOOLS[k]["name"], "installed": bool(shutil.which(k))} for k, t in self.tools.items()}
+            tools = {k: dict(t) for k, t in self.tools.items()}
+        out, seen = {}, {}
+        for k, t in tools.items():
+            t["own"] = bool(t.pop("home"))
+            t["installed"] = bool(shutil.which(t["kind"]))
+            who = (t["kind"], t["account"].lower())
+            t["same_as"] = seen.get(who, "") if t["account"] else ""
+            seen.setdefault(who, t["name"])
+            out[k] = t
+        return out
 
     def set(self, name, **new):
         with self.lock:
-            self.tools[name].update(new)
+            if name in self.tools:  # it may have been removed meanwhile
+                self.tools[name].update(new)
+
+    def home(self, name):
+        return self.folder / "accounts" / name
+
+    def env(self, name):
+        with self.lock:
+            t = self.tools[name]
+        return clean_env(t["kind"], t["home"])
+
+    def own(self, ais):
+        """The added AIs that have their own account: {id: {"kind", "name"}}."""
+        new = []
+        with self.lock:
+            for k, a in ais.items():
+                if k in self.tools:
+                    self.tools[k]["name"] = a["name"]
+                    continue
+                home = self.home(k)
+                home.mkdir(parents=True, exist_ok=True)
+                home.chmod(0o700)  # the sign-in is kept here
+                self.tools[k] = self.new(a["kind"], a["name"], home)
+                new.append(k)
+            for k in [k for k in self.tools if k not in TOOLS and k not in ais]:
+                del self.tools[k]
+        return new
+
+    def forget(self, name):
+        """An AI with its own account is removed: sign out and delete its folder."""
+        t = self.status()[name]
+        if t["doing"]:
+            raise ValueError(f"{t['name']} is {t['doing']}. Finish or cancel that first.")
+        exe = shutil.which(t["kind"])
+        if exe:
+            try:
+                run([exe, *TOOLS[t["kind"]]["logout"]], env=self.env(name))
+            except (OSError, subprocess.SubprocessError):
+                pass  # deleting the folder removes the sign-in too
+        with self.lock:
+            self.tools.pop(name, None)
+        shutil.rmtree(self.home(name), ignore_errors=True)
 
     def begin(self, name, doing, work):
         """Runs work in the background, one thing at a time for each AI."""
@@ -219,12 +286,13 @@ class Setup:
         return True
 
     def check(self, name):
-        exe = shutil.which(name)
-        ok, account = signed_in(name, exe) if exe else (None, "")
+        kind = self.status()[name]["kind"]
+        exe = shutil.which(kind)
+        ok, account = signed_in(kind, exe, self.env(name)) if exe else (None, "")
         self.set(name, signed_in=ok, account=account, checked=True)
 
     def check_all(self):
-        for name in TOOLS:
+        for name in list(self.tools):
             threading.Thread(target=self.check, args=(name,), daemon=True).start()
 
     def install(self, name):
@@ -283,23 +351,30 @@ class Setup:
         return self.begin(name, "signing out", self._sign_out)
 
     def _sign_out(self, name):
-        exe = shutil.which(name)
-        r = run([exe, *TOOLS[name]["logout"]]) if exe else None
+        t = self.status()[name]
+        exe = shutil.which(t["kind"])
+        r = run([exe, *TOOLS[t["kind"]]["logout"]], env=self.env(name)) if exe else None
         self.check(name)
         if r and self.status()[name]["signed_in"]:
-            raise RuntimeError(f"Still signed in. If {TOOLS[name]['name']} uses an API key set on this computer, remove it there. "
+            raise RuntimeError(f"Still signed in. If {t['name']} uses an API key set on this computer, remove it there. "
                                + (r.stderr or r.stdout).strip()[-300:])
 
     def _sign_in(self, name, change=False):
-        exe = shutil.which(name)
+        all_ = self.status()
+        me = all_[name]
+        kind, home = me["kind"], self.home(name) if me["own"] else None
+        exe = shutil.which(kind)
         if not exe:
-            raise RuntimeError(f"Install {TOOLS[name]['name']} first.")
+            raise RuntimeError(f"Install {TOOLS[kind]['name']} first.")
+        for k, t in all_.items():  # two at once would get in each other's way in the browser
+            if k != name and t["kind"] == kind and t["doing"] == "signing in":
+                raise RuntimeError(f"Finish or cancel signing in to {t['name']} first.")
         self.folder.mkdir(parents=True, exist_ok=True)
-        before, done = self.status()[name]["account"], done_file(name, self.folder)
+        before, done = me["account"], done_file(name, self.folder)
         done.unlink(missing_ok=True)
-        cmd, how = terminal_command(name, exe, self.folder)
+        cmd, how = terminal_command(name, exe, self.folder, kind, me["name"], home)
         self.set(name, note="Finish in the window that opened and in your browser.")
-        proc = subprocess.Popen(cmd, env=clean_env(), cwd=str(Path.home()), **how)
+        proc = subprocess.Popen(cmd, env=self.env(name), cwd=str(Path.home()), **how)
         end = time.monotonic() + SIGN_IN_MINUTES * 60
         while time.monotonic() < end:
             closed = proc.poll() is not None if WINDOWS else done.exists()  # elsewhere the starter ends before the window
@@ -307,7 +382,7 @@ class Setup:
                 self.check(name)
             now = self.status()[name]
             if closed and change and before and now["account"] == before:
-                raise RuntimeError(f"It is still {before}. To use another account, first sign out on the {TOOLS[name]['site']} "
+                raise RuntimeError(f"It is still {before}. To use another account, first sign out on the {TOOLS[kind]['site']} "
                                    "website in your browser, then try again.")
             if closed or now["doing"] != "signing in" or now["signed_in"] and not change:
                 return
@@ -319,7 +394,8 @@ class Setup:
                          r"401 unauthorized|invalid authentication|oauth token has expired", text, re.I):
             return ""
         self.set(name, signed_in=False, checked=True)
-        return f"\n\n**{TOOLS[name]['name']} isn't signed in.** On the computer, press *Sign in to {TOOLS[name]['name']}* at the top left."
+        who = self.status()[name]["name"]
+        return f"\n\n**{who} isn't signed in.** On the computer, press *Sign in to {who}* at the top left."
 
     def cancel(self, name):
         """Stop waiting for a sign-in. The window is the user's to close."""

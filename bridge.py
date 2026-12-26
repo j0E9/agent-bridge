@@ -334,6 +334,17 @@ def spec_of(agent):
     return CONFIG["ais"][agent]
 
 
+def account_of(agent):
+    """Which sign-in a Claude or Codex uses: its own, or the computer's."""
+    spec = spec_of(agent)
+    return agent if spec.get("own_account") else spec["kind"]
+
+
+def own_accounts():
+    return {k: {"kind": a["kind"], "name": a["name"]} for k, a in CONFIG["ais"].items()
+            if a.get("own_account") and not a.get("removed")}
+
+
 def abilities(agent):
     spec = spec_of(agent)
     access = "full" if spec["kind"] in CLIS else spec.get("access", "read")
@@ -499,7 +510,7 @@ def kill_tree(proc):
         proc.kill()
 
 
-def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False):
+def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False, env=None):
     """Run a CLI, feeding the prompt on stdin. Each JSON line of output is passed to
     on_event as it arrives, so the user sees what the agent is doing.
     There is no limit on the total time: a run is stopped only after timeout_minutes without any output.
@@ -511,7 +522,8 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False):
         kwargs["start_new_session"] = True
     proc = subprocess.Popen(
         cmd, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", errors="replace", bufsize=1, **kwargs,
+        text=True, encoding="utf-8", errors="replace", bufsize=1,
+        env=env or clis.clean_env(), **kwargs,
     )
     proc_holder["proc"] = proc
     err_parts, timed_out, finished = [], threading.Event(), threading.Event()
@@ -735,7 +747,8 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
             progress(what)
 
     proc_holder["steer"] = steer
-    code, out, err = run_cli(cmd, user_line(prompt), project["path"], proc_holder, on_event, keep_open=True)
+    code, out, err = run_cli(cmd, user_line(prompt), project["path"], proc_holder, on_event, keep_open=True,
+                             env=SETUP.env(account_of(agent)))
     data = None
     for line in reversed(out.strip().splitlines()):
         try:
@@ -750,8 +763,8 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
     if data.get("session_id"):
         project["sessions"][agent] = data["session_id"]
     text = data.get("result") or ""
-    if data.get("is_error") and not text:
-        raise RuntimeError(f"Claude reported an error: {json.dumps(data)[:2000]}")
+    if data.get("is_error"):  # such as "Not logged in" or a reached limit: not a reply to pass on to the team
+        raise RuntimeError(text.strip()[:2000] or f"Claude reported an error: {json.dumps(data)[:2000]}")
     return text.strip()
 
 
@@ -918,7 +931,7 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
     hello = {"id": 0, "method": "initialize", "params": {
         "clientInfo": {"name": "agent_bridge", "title": "Agent Bridge", "version": VERSION}}}
     code, out, err = run_cli([find_cli("codex"), *codex_web(proc_holder), "app-server"], json.dumps(hello) + "\n", project["path"],
-                             proc_holder, on_event, keep_open=True)
+                             proc_holder, on_event, keep_open=True, env=SETUP.env(account_of(agent)))
     with lock:
         st["done"] = True
     if not st["started"]:
@@ -961,7 +974,7 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
             if what and progress:
                 progress(what)
 
-        code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event)
+        code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event, env=SETUP.env(account_of(agent)))
         last_text = ""
         for line in out.splitlines():
             try:
@@ -1117,7 +1130,7 @@ class Lane:
                     self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
                 else:
                     kind = spec_of(self.agent)["kind"]
-                    help_ = SETUP.refused(kind, str(e)) if kind in CLIS else ""
+                    help_ = SETUP.refused(account_of(self.agent), str(e)) if kind in CLIS else ""
                     self.say("user", f"Error: {e}{help_}", "error", sender="bridge")
             finally:
                 self.worker.end()  # before the page sees that the work is over
@@ -1432,7 +1445,7 @@ def public_ais():
     out = [{"id": k, "name": v, "kind": k, "builtin": True} for k, v in CLIS.items()]
     for k, a in CONFIG["ais"].items():
         out.append({**{x: a.get(x) for x in ("name", "kind", "service", "url", "model", "effort", "access", "context",
-                                             "removed")},
+                                             "removed", "own_account")},
                     "id": k, "has_key": a["kind"] == "llm" and bool(KEYS.get(k, a["url"]))})
     return out
 
@@ -1446,6 +1459,8 @@ def change_ais(data):
     if action == "remove" and aid:
         if any(aid in w.lanes and w.lanes[aid].busy for w in list(WORKERS.values())):
             raise ValueError(f"{old['name']} is working. Stop it first.")
+        if old.get("own_account"):
+            SETUP.forget(aid)
         with CONFIG_LOCK:
             save_config({"ais": {**CONFIG["ais"], aid: {**old, "removed": True}}})
             load_agents()
@@ -1485,6 +1500,8 @@ def change_ais(data):
         new["effort"] = str(data.get("effort") or "")
         if new["effort"] and new["effort"] not in EFFORTS[kind]:
             raise ValueError("Unknown effort level.")
+        # Fixed once added: the chat's memory is kept with the account.
+        new["own_account"] = bool(old.get("own_account") if old else data.get("own_account"))
     else:
         raise ValueError("Pick a service.")
 
@@ -1501,6 +1518,8 @@ def change_ais(data):
             KEYS.put(aid, new["url"], key)
         save_config({"ais": {**CONFIG["ais"], aid: new}})
         load_agents()
+        for k in SETUP.own(own_accounts()):
+            threading.Thread(target=SETUP.check, args=(k,), daemon=True).start()
     return {"ok": True, "id": aid}
 
 
@@ -1722,11 +1741,11 @@ class Handler(BaseHTTPRequestHandler):
             name, action = data.get("name"), data.get("action")
             act = {"install": SETUP.install, "sign_in": SETUP.sign_in, "cancel": SETUP.cancel, "check": SETUP.check,
                    "change": SETUP.change_account, "sign_out": SETUP.sign_out}.get(action)
-            if not isinstance(name, str) or name not in CLIS or not act:
+            if not isinstance(name, str) or not act or name not in CLIS and (name not in own_accounts() or action == "install"):
                 return self.send_json({"error": "bad request"}, 400)
             if action in ("change", "sign_out"):
                 busy = [AGENTS[a] for w in list(WORKERS.values()) for a, lane in list(w.lanes.items())
-                        if lane.busy and spec_of(a)["kind"] == name]
+                        if lane.busy and spec_of(a)["kind"] in CLIS and account_of(a) == name]
                 if busy:
                     return self.send_json({"error": f"{busy[0]} is working. Wait until it's done, or press Stop first."}, 409)
             act(name)
@@ -1924,6 +1943,7 @@ class PhoneHandler(Handler):
 
 clis.add_folders()
 SETUP = clis.Setup(HOME)
+SETUP.own(own_accounts())
 
 
 def set_up_ais():
