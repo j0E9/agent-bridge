@@ -50,6 +50,13 @@ class Names(unittest.TestCase):
                 folders.full(str(bad), [b.HOME.resolve()])
         folders.full(str(home / "Desktop/new thing"))
 
+    def test_a_link_to_a_closed_folder(self):
+        real = Path(tempfile.mkdtemp()).resolve()
+        with mock.patch.object(folders.os.path, "realpath", lambda p, **k: str(real) if Path(p).name == ".ssh" else str(p)):
+            self.assertTrue(folders.off_limits(real / "x"))
+            self.assertIn(real, folders.credentials())
+        self.assertFalse(folders.off_limits(real / "x"))
+
     def test_codex_arguments(self):
         self.assertEqual(folders.codex_args({"path": "x"}), [])
         self.assertEqual(folders.codex_args({"also_in": ["E:\\a b"], "installs": "E:\\it's"}),
