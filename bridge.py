@@ -708,6 +708,16 @@ def claude_activity(ev):
     return None
 
 
+def claude_jobs(ev):
+    """What Claude left running in the background, such as a long calculation: [{"name", "started"}]."""
+    out = []
+    for t in ev.get("tasks") or []:
+        if isinstance(t, dict):
+            at = t.get("start_time")
+            out.append({"name": short(t.get("description") or "a command"), "started": at / 1000 if isinstance(at, (int, float)) else time.time()})
+    return out
+
+
 def codex_activity(ev):
     item = ev.get("item") or {}
     kind = item.get("type")
@@ -771,7 +781,13 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
             "role": "user", "content": [{"type": "text", "text": text}]}}) + "\n"
 
     lock = threading.Lock()
-    state = {"closed": False, "started": False, "text": "", "results": 0}
+    state = {"closed": False, "started": False, "text": "", "results": 0, "jobs": [], "waits": False}
+
+    def show_jobs(waits):
+        if proc_holder.get("background"):
+            proc_holder["background"](state["jobs"], waits)
+
+    show_jobs(False)  # after a lost connection, those of the run before are gone
 
     def steer(text, job):
         """Give Claude another message while it works. False if it has just finished."""
@@ -788,6 +804,12 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
     def on_event(ev):
         watch.event(ev)
         kind = ev.get("type")
+        if ev.get("subtype") == "background_tasks_changed":
+            state["jobs"] = claude_jobs(ev)
+            show_jobs(state["waits"])
+        elif kind in ("assistant", "result"):  # after its reply it waits for its jobs, then goes on
+            state["waits"] = kind == "result"
+            show_jobs(state["waits"])
         read = None
         if kind == "command_lifecycle" and ev.get("state") != "queued":
             read = ev.get("command_uuid")
@@ -1161,6 +1183,7 @@ class Lane:
         self.job = None        # what the agent works on now
         self.started = None    # when it started
         self.activity = []     # recent steps: [{"t": time, "text": ...}]
+        self.background = {"background": [], "waits": False}  # its long jobs, and whether it only waits for them
         threading.Thread(target=self.loop, daemon=True).start()
 
     @property
@@ -1211,6 +1234,8 @@ class Lane:
             job = self.jobs.get()
             with self.lock:
                 self.started, self.activity = time.time(), []
+                self.show_background([], False)
+                job["holder"]["background"] = self.show_background
                 self.job = job
             try:
                 self.handle(job)
@@ -1291,6 +1316,9 @@ class Lane:
         if self.activity and self.activity[-1]["text"] == text:
             return
         self.activity = (self.activity + [{"t": time.time(), "text": text}])[-8:]
+
+    def show_background(self, jobs, waits):
+        self.background = {"background": jobs, "waits": bool(jobs) and waits}
 
     def handle(self, job):
         agent = self.agent
@@ -1777,7 +1805,7 @@ class ProjectWorker:
                 lane.stop()
 
     def working(self):
-        return [{"agent": a, "started": lane.started, "now": time.time(), "activity": lane.activity}
+        return [{"agent": a, "started": lane.started, "now": time.time(), "activity": lane.activity, **lane.background}
                 for a, lane in list(self.lanes.items()) if lane.job is not None]
 
     @property

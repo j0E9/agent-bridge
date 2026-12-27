@@ -499,6 +499,43 @@ class Team(Base):
         self.assertEqual((p["sessions"][a], p["sessions"]["claude"]), ("s1", "s2"))
 
 
+class LongJobs(Base):
+    """Events as Claude Code 2.1.353 sends them."""
+
+    def test_shows_what_it_waits_for(self):
+        def task(*names):
+            return {"type": "system", "subtype": "background_tasks_changed", "tasks": [
+                {"task_id": n, "description": n, "start_time": 1_800_000_000_000} for n in names]}
+
+        def says(text):
+            return {"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}
+        seen, real, find = [], b.run_cli, b.find_cli
+
+        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False, env=None):
+            holder["close"] = lambda: None
+            for ev in (says("a"), task("Long count"), says("started"), {"type": "result", "result": "started"}, task(),
+                       says("finished"), task("Next"), {"type": "result", "result": "finished", "session_id": "s"}):
+                on_event(ev)
+                now = b.worker_for(w.pid).working()[0]
+                seen.append(([j["name"] for j in now["background"]], now["waits"]))
+            seen.append(now["background"][0]["started"])
+            return 0, json.dumps({"type": "result", "result": "finished", "session_id": "s"}), ""
+        b.run_cli, b.find_cli = cli, lambda n: n
+        try:
+            w = self.project("claude")
+            self.say(w, "claude", "x")
+            p = self.wait(w)
+            self.assertEqual(p["messages"][-1]["text"], "finished")
+        finally:
+            b.run_cli, b.find_cli = real, find
+        self.assertEqual(seen, [([], False), (["Long count"], False), (["Long count"], False), (["Long count"], True),
+                                ([], False), ([], False), (["Next"], False), (["Next"], True), 1_800_000_000])
+        self.assertEqual(w.working(), [])
+        lane = w.lane("claude")
+        lane.show_background([], True)
+        self.assertFalse(lane.background["waits"])
+
+
 class Settings(Base):
     def test_key_is_kept_apart_and_bound_to_its_address(self):
         a = add("M", key="sk-secret-123")
