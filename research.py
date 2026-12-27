@@ -186,7 +186,7 @@ class Steps:
                 dirs[a] = str(work)
             run = {"id": secrets.token_hex(4), "status": "running", "step": 0, "done": [], "team": team,
                    "lead": self.worker.able(team), "request": text, "files": files or [], "extra": [], "sessions": {},
-                   "dirs": dirs, "folder": f"research/{name}"}
+                   "dirs": dirs, "folder": f"research/{name}", "root": p["path"]}
 
             def save(q):
                 q["research"] = run
@@ -299,7 +299,7 @@ class Steps:
     def turn(self, lane, job, run):
         app, agent, step = self.app, lane.agent, STEPS[run["step"]]
         p, work = app.read_project(self.pid), Path(run["dirs"][agent])
-        project = {**p, "path": str(work), "also": p["path"], "sessions": {agent: run["sessions"].get(agent)}}
+        project = {**p, "path": str(work), "also": p["path"], "also_in": [], "sessions": {agent: run["sessions"].get(agent)}}
         job["seen"] = len(run["extra"])
         files = run["files"] if run["step"] == 0 or job["again"] else []
         job["holder"].update(mode="research", files=app.FILES.for_ai(self.pid, files),
@@ -371,7 +371,7 @@ class Steps:
     def file_for(self, run, key, agent):
         """Where a result is kept in the project."""
         k = next(i for i, s in enumerate(STEPS) if s["key"] == key)
-        folder = Path(self.app.read_project(self.pid)["path"]) / run["folder"]
+        folder = Path(run.get("root") or self.app.read_project(self.pid)["path"]) / run["folder"]
         if k == LAST:
             return folder / "final-report.md"
         names = [slug(self.app.name_of(a)) for a in run["team"]]

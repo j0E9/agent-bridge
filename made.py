@@ -1,6 +1,6 @@
 """Files the AIs make for the user: pictures, videos, PDFs and other documents.
 
-They stay in the project's folder. A message only remembers where they are:
+They stay in the folder the team works in. A message only remembers where they are:
 "made": [{"path", "name", "size", "kind", "time"}], so the page can show them, open them and save a copy."""
 import os
 import subprocess
@@ -67,14 +67,29 @@ def find(root, since, shown, reply, all_of_them=True, seconds=5):
     return [f for _, _, f in got[:MAX_SHOWN]], max(0, len(got) - MAX_SHOWN)
 
 
+def find_all(roots, since, shown, reply, all_of_them=True):
+    """find() in every folder the team works in. Each file remembers its folder: the team may move on to another one."""
+    got, more, tops = [], 0, []
+    for root in dict.fromkeys(str(Path(r).resolve()) for r in roots):
+        if any(Path(t) in Path(root).parents for t in tops) or not os.path.isdir(root):
+            continue
+        tops.append(root)
+        known = shown.setdefault(root, {})
+        files, n = find(root, since, known, reply, all_of_them)
+        got += [{**f, "root": root} for f in files]
+        more += n
+    return got[:MAX_SHOWN], more + max(0, len(got) - MAX_SHOWN)
+
+
 def locate(root, messages, n, i):
     """Where file i of message n is now, or None. Only files that a message shows can be reached."""
     try:
         n, i = int(n), int(i)
         if n < 1 or i < 0:
             return None
-        top = Path(root).resolve()
-        path = (top / messages[n - 1]["made"][i]["path"]).resolve()
+        file = messages[n - 1]["made"][i]
+        top = Path(file.get("root") or root).resolve()
+        path = (top / file["path"]).resolve()
     except (ValueError, TypeError, LookupError, OSError):
         return None
     good = path.is_relative_to(top) and path.suffix.lower() in KIND and path.is_file()

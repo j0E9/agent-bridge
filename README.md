@@ -4,7 +4,7 @@
 
 A small app on your own computer where a **team of AIs** work together, with one chat per project. **Claude** and **Codex** are built in, and you can [add as many others as you like](#build-your-team): local models (Ollama, LM Studio) and cloud models (OpenAI, Gemini, OpenRouter and more).
 
-- Send a message to one AI or to the whole team. The app runs them in the project's folder.
+- Send a message to one AI or to the whole team. The app runs them in the project's folder, or in any other folder you tell them to use.
 - With **auto-relay** on, each reply goes straight to the next AI in the team. Codex proposes a change, Claude reviews it, Codex answers, and so on.
 - You don't have to choose what kind of work it is. In the default mode, **Let the team decide**, they answer, research or build, whatever each part needs, and change over by themselves. They can also start the [idea search](#find-ideas-in-steps) and then build the result. To limit them to one kind of work, pick another **mode**:
   - **Build together**: they split the work, write the code, run the tests and review each other's changes. When one says it's finished (`[DONE]`), another checks the work before the relay stops.
@@ -77,6 +77,14 @@ The app opens in its own window if `pywebview` is installed (`pip install pywebv
 
 **Work on something you already have:** under **Use an existing folder**, give it a name and paste the folder path, for example `C:\Users\you\projects\ai-stock-manual` or `/Users/you/projects/ghost`.
 
+**Change the folder at any time:** a project isn't tied to the folder it started in. Say it in a message, for example:
+
+- `Work only in E:\Shop from now on.` The team moves there, and the folder is made if it doesn't exist.
+- `Use the E drive and don't install anything on C:.` Programs, downloads, temporary files and the caches of npm, pip and similar tools then go to a folder on E:. Something that only works on C: may still go there, and the team tells you.
+- `Also change the files in E:\Shop-API.` The team may then change files in both folders.
+
+The team can read files in any folder without this. It keeps to your choice until you change it, and the chat shows each change. The AIs can't pick a place themselves: it must be a folder or drive you named. A whole drive, your home folder and system folders can't be used. You can see and change the folders with **Folders** at the top. Files you already have are not moved.
+
 Then write messages in the chat and press **Enter** to send (Shift+Enter starts a new line). Each message shows who sent it and to whom.
 
 **Who is a message for?** Type `@` and pick a name, or click a name below the message box:
@@ -126,7 +134,7 @@ With auto-relay on, they take turns in the team's order, and each one hears what
 
 - **Pick local models that support tools**, for example `qwen2.5`. Models without tool support can only talk. Small models make mistakes, so keep a stronger AI in the team to check their work.
 - **What really changed:** messages from added models show which files they changed, or *no files changed*, whatever the text says. Their teammates are told too.
-- **Limits:** added models can only read and change files inside the project folder, not password or key files such as `.env`, and can't replace a file they haven't read. In Discuss mode they can only read. These limits don't apply to commands: one that may **run commands** can reach your whole computer, and no reviewer checks its commands. This is off unless you choose it.
+- **Limits:** added models can read files in any folder, except password or key files such as `.env` and the places where programs keep sign-ins. What a cloud model reads goes to its service. They can only change files in the folders the team works in, and can't replace a file they haven't read. In Discuss mode they can only read. These limits don't apply to commands: one that may **run commands** can reach your whole computer, and no reviewer checks its commands. This is off unless you choose it.
 - **Privacy:** a cloud model receives the messages and the files it reads. A local model keeps them on your computer, but its replies still go to its teammates.
 - **API keys** are stored apart from the settings, are never shown again and can't be entered from a phone. On Windows they are encrypted for your account; on Mac and Linux only your user can read the file.
 
