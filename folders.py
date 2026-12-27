@@ -49,26 +49,35 @@ def inside(path, top):
     return path == top or top in path.parents
 
 
+def both(paths):
+    """The paths, and where they really are if they are links: on a Mac /etc is /private/etc."""
+    paths = [Path(p) for p in paths]
+    return {*paths, *(Path(os.path.realpath(p)) for p in paths)}
+
+
 def off_limits(path, private=()):
-    """Folders that are too big or too important to hand over as a whole."""
+    """Folders that are too big or too important to hand over as a whole. path: without links, see full()."""
     home = Path.home().resolve()
     if path == Path(path.anchor) or inside(home, path):
         return True
-    local = [home / "AppData" / x for x in ("", "Local", "Roaming", "LocalLow")] + [home / "Library"]
-    if path in local or path in (Path("/var"), Path("/opt"), Path("/mnt"), Path("/media"), Path("/Volumes")):
+    whole = [home / "AppData" / x for x in ("", "Local", "Roaming", "LocalLow")] + [
+        home / "Library", "/var", "/opt", "/mnt", "/media", "/Volumes", "/private"]
+    if path in both(whole):
         return True
     system = [os.environ.get(x) for x in ("SystemRoot", "ProgramFiles", "ProgramFiles(x86)", "ProgramData")] if WIN else [
         "/etc", "/usr", "/bin", "/sbin", "/lib", "/boot", "/dev", "/proc", "/sys", "/System", "/Library", "/Applications"]
-    closed = [Path(x) for x in system if x] + [home / x for x in (".ssh", ".gnupg", ".aws", ".claude", ".codex")] + list(private)
-    return any(inside(path, x) for x in closed)
+    closed = [x for x in system if x] + [home / x for x in (".ssh", ".gnupg", ".aws", ".claude", ".codex")] + list(private)
+    return any(inside(path, x) for x in both(closed))
 
 
 def credentials():
     """Where programs keep sign-ins and keys. An added model can read everywhere else, but what it reads goes to its service."""
     home = Path.home().resolve()
-    return [home / x for x in (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".claude", ".codex", ".config", ".mozilla",
-                               "AppData/Roaming", "AppData/LocalLow", "Library", ".local/share/keyrings")] + [
-        p for p in (home / "AppData/Local").glob("*") if p.name.lower() != "temp"]
+    named = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".claude", ".codex", ".config", ".mozilla",
+             "AppData/Roaming", "AppData/LocalLow", "Library", ".local/share/keyrings")
+    # Not both() for AppData/Local: its old link "Application Data" leads back to AppData/Local, with Temp in it.
+    return [*both(home / x for x in named),
+            *(p for p in (home / "AppData/Local").glob("*") if p.name.lower() != "temp")]
 
 
 def full(text, private=()):
