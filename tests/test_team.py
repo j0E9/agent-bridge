@@ -246,6 +246,25 @@ class PlainModel(Base):
 
 
 class Files(Base):
+    def test_reads_everywhere_but_changes_only_its_folders(self):
+        away, also, keys = (Path(tempfile.mkdtemp()) for _ in range(3))
+        (away / "data.csv").write_text("price,42")
+        (away / ".env").write_text("KEY=1")
+        (away / ".npmrc").write_text("KEY=2")
+        (keys / "note.txt").write_text("KEY=3")
+        t = llm.Tools(self.dir, also=[also], closed=[keys])
+        self.assertEqual(t.read_file(str(away / "data.csv")), "price,42")
+        self.assertEqual(t.list_files(str(away)), (away / "data.csv").resolve().as_posix())
+        self.assertIn("data.csv:1: price,42", t.search("PRICE", str(away)))
+        self.assertEqual(t.search("KEY", str(away)), "Not found.")
+        for shut in (away / ".env", away / ".npmrc", keys / "note.txt", Path.home() / ".ssh/config", Path.home() / ".codex/auth.json"):
+            with self.assertRaisesRegex(llm.ToolError, "off limits", msg=shut):
+                t.read_file(str(shut))
+        with self.assertRaisesRegex(llm.ToolError, "can read files there"):
+            t.edit_file(str(away / "data.csv"), "42", "43")
+        self.assertEqual(t.write_file(str(also / "new.txt"), "x"), "Created.")
+        self.assertEqual((also / "new.txt").read_text(), "x")
+
     def test_stays_in_the_project(self):
         outside = self.dir.parent / "outside.txt"
         outside.write_text("secret")
@@ -260,7 +279,7 @@ class Files(Base):
             pass  # Windows allows links only to some users
         else:
             with self.assertRaises(llm.ToolError):
-                t.read_file("link/outside.txt")
+                t.write_file("link/outside.txt", "x")
         self.assertNotIn("KEY", t.search("KEY"))
         self.assertEqual(outside.read_text(), "secret")
 

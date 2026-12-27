@@ -23,6 +23,7 @@ import uuid
 from pathlib import Path
 from urllib.parse import urlparse
 
+import folders
 from attach import image_type
 
 # "context" is how many tokens of the conversation are sent to the model at most.
@@ -369,12 +370,12 @@ def tool(name, about, **params):
 
 
 READ_TOOLS = [
-    tool("list_files", "List the files in the project folder, or in a folder inside it.",
-         path="Optional. Folder, relative to the project. Default: the whole project."),
-    tool("read_file", "Read a text file of the project.", path="File, relative to the project",
+    tool("list_files", "List the files in the project folder, in a folder inside it, or in any other folder on this computer.",
+         path="Optional. Folder, relative to the project, or a full path. Default: the whole project."),
+    tool("read_file", "Read a text file of the project, or anywhere on this computer.", path="File, relative to the project, or a full path",
          start_line="Optional. First line to read", end_line="Optional. Last line to read"),
-    tool("search", "Find a piece of text in the project's files (not case-sensitive).", text="The text to find",
-         path="Optional. Folder to search in"),
+    tool("search", "Find a piece of text in the project's files, or in another folder (not case-sensitive).", text="The text to find",
+         path="Optional. Folder to search in, relative to the project, or a full path"),
 ]
 WRITE_TOOLS = [
     tool("write_file", "Create a file, or replace a whole file. To change part of a file use edit_file.",
@@ -393,10 +394,12 @@ class ToolError(Exception):
 
 
 class Tools:
-    """What the model may do in the project folder. Nothing outside it can be read or changed with the file tools."""
+    """The model may read files anywhere except where sign-ins and keys are kept (closed), and change them in the project
+    folder and the other folders the user named (also)."""
 
-    def __init__(self, root, run=None, limit=20000):
-        self.extra = set()  # attached files: it may read them, though they are outside the project
+    def __init__(self, root, run=None, limit=20000, also=(), closed=()):
+        self.extra = set()  # attached files: it may read them, though they are in a closed folder
+        self.also, self.closed = [Path(p).resolve() for p in also], [*folders.credentials(), *(Path(p).resolve() for p in closed)]
         self.root, self.run, self.limit = Path(root).resolve(), run, limit
         self.seen = {}  # file -> its content when the model last saw or wrote all of it
         self.used, self.changed, self.failed = 0, [], False  # what was really done, whatever the model says about it
@@ -408,9 +411,15 @@ class Tools:
             raise ToolError("That path isn't valid.")
         if p in self.extra and not change:
             return p
-        if p != self.root and self.root not in p.parents or sys.platform == "win32" and ":" in p.name:
-            raise ToolError("That is outside the project folder.")
-        parts = [x.lower().rstrip(". ") for x in p.relative_to(self.root).parts]
+        top = next((t for t in (self.root, *self.also) if folders.inside(p, t)), None)
+        if sys.platform == "win32" and any(":" in x for x in p.parts[1:]):
+            raise ToolError("That path isn't valid.")
+        if change and not top:
+            raise ToolError("You can read files there, but not change them. You can change files in: "
+                            + ", ".join(str(t) for t in (self.root, *self.also)))
+        if not top and self.shut(p):
+            raise ToolError("Sign-ins and keys are kept there, so it is off limits.")
+        parts = [x.lower().rstrip(". ") for x in (p.relative_to(top).parts if top else p.parts)]
         if change and ".git" in parts:
             raise ToolError("Files in .git can't be changed.")
         if any(self.secret(x) for x in parts):
@@ -424,15 +433,23 @@ class Tools:
         return (name == ".env" or name.startswith((".env.", ".env:", "id_rsa", "id_ed25519"))
                 or name.endswith((".pem", ".key", ".pfx", ".p12", ".jks", ".keystore")))
 
-    def files(self, folder):
+    def shut(self, p):
+        """Outside the project: where sign-ins and keys are kept."""
+        return any(folders.inside(p, c) for c in self.closed) or p.name.lower() in (
+            ".npmrc", ".netrc", "_netrc", ".pypirc", ".git-credentials", "credentials", "credentials.json")
+
+    def files(self, folder, seconds=20):
+        stop, own = time.monotonic() + seconds, any(folders.inside(folder, t) for t in (self.root, *self.also))
         for base, dirs, names in os.walk(folder):
-            dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS)
+            if not own and time.monotonic() > stop:  # such as a whole drive
+                return
+            dirs[:] = sorted(d for d in dirs if d.lower() not in SKIP_DIRS and (own or not self.shut(Path(base) / d)))
             for n in sorted(names):
-                if not self.secret(n.lower()):
+                if not self.secret(n.lower()) and (own or not self.shut(Path(base) / n)):
                     yield Path(base) / n
 
     def name(self, p):
-        return p.relative_to(self.root).as_posix()
+        return (p.relative_to(self.root) if folders.inside(p, self.root) else p).as_posix()
 
     def text(self, p):
         if not p.is_file():
@@ -481,7 +498,8 @@ class Tools:
         hits = []
         for p in self.files(self.find(path)):
             try:
-                if p.stat().st_size > 1_000_000 or self.root not in p.resolve().parents:
+                self.find(p)  # a link may lead to a closed folder
+                if p.stat().st_size > 1_000_000:
                     continue
                 lines = self.text(p).splitlines()
             except (ToolError, OSError):
@@ -624,7 +642,7 @@ def save_history(file, messages):
 
 # ---------------------------------------------------------------- the agent
 
-def ask(spec, key, root, system, message, file, holder, progress, write=False, run=None, timeout=1800, files=None):
+def ask(spec, key, root, system, message, file, holder, progress, write=False, run=None, timeout=1800, files=None, also=(), closed=()):
     """Give the model a message and return its reply, after running the tools it asks for.
     file keeps its memory of the conversation; run(command) runs a command, or None if it may not."""
     context = int(spec.get("context") or 0) or SERVICES[spec["service"]]["context"]
@@ -645,7 +663,7 @@ def ask(spec, key, root, system, message, file, holder, progress, write=False, r
             return True
 
     holder["steer"] = steer
-    box = Tools(root, run, limit=max(2000, min(20000, context * CHARS_PER_TOKEN // 5)))
+    box = Tools(root, run, limit=max(2000, min(20000, context * CHARS_PER_TOKEN // 5)), also=also, closed=closed)
     messages = load_history(file)
     messages.append(with_files(message, files, box))
     holder["changed"] = box.changed
@@ -773,7 +791,7 @@ def abilities(tools):
     if not names:
         return ("You have no tools in this chat: you can't open or change files or run anything. Work with what the "
                 "messages contain, never claim you did more, and ask a teammate to do the rest.")
-    text = "Use your tools to look at the real files before you say anything about them. Paths are relative to the project."
+    text = "Use your tools to look at the real files before you say anything about them. Paths are relative to the project, or full paths for files elsewhere."
     if "write_file" in names:
         text += " Make changes yourself with your tools; don't just show the code."
     else:

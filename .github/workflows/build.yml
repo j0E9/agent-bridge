@@ -55,6 +55,7 @@ jobs:
           python tests/test_attach.py
           python tests/test_made.py
           python tests/test_clis.py
+          python tests/test_folders.py
           pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test

@@ -121,8 +121,8 @@ class Attach(t.Base):
                 self.assertIn("isn't a text file", text)
                 results = [m["content"] for m in chats[1] if m["role"] == "tool"]
                 self.assertEqual(results[0], "secret plan 42")  # it may read the attached file, but not change it or read others there
-                self.assertIn("outside the project", results[1])
-                self.assertIn("outside the project", results[2])
+                self.assertIn("can read files there, but not change", results[1])
+                self.assertIn("off limits", results[2])
 
     def test_model_that_cannot_see(self):
         a = t.add("Blind")

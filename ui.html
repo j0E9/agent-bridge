@@ -228,6 +228,7 @@
     <div><div class="title" id="hTitle"></div><div class="path" id="hPath"></div></div>
     <div id="sess"></div>
     <button id="teamBtn" title="Choose which AIs work on this project">Team</button>
+    <button id="foldersBtn" title="Choose where the team works and installs things">Folders</button>
     <button id="pullsBtn" title="The project's pull requests on GitHub, and who created them">Pull requests</button>
   </header>
   <div id="steps" hidden></div>
@@ -274,6 +275,16 @@
   <div id="pullsList"></div>
   <div class="row"><button type="button" id="pullsClose">Close</button></div>
 </dialog>
+<dialog id="foldersBox"><form id="foldersForm">
+  <h3>Folders for this project</h3>
+  <div class="cli">You can also just say it in a message, for example "work in E:\Shop" or "don't install anything on C:".</div>
+  <label class="cli">The team works in <input id="fMain" required spellcheck="false" autocomplete="off"></label>
+  <label class="cli">It may also change files in (one folder per line)<textarea id="fAlso" rows="2" spellcheck="false"></textarea></label>
+  <label class="cli">Installs, downloads and temporary files go in <input id="fInstalls" spellcheck="false" autocomplete="off" placeholder="the normal places"></label>
+  <div class="cli">A folder that doesn't exist yet is made. Your files are not moved.</div>
+  <div class="cli"><b class="no" id="fErr"></b></div>
+  <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="fCancel">Cancel</button></div>
+</form></dialog>
 <dialog id="teamBox"><form method="dialog">
   <h3>Team for this project</h3>
   <div class="cli">They take turns in this order. Every AI you add gets the project's messages, and can read its files.</div>
@@ -828,7 +839,8 @@ async function refresh() {
     return;
   }
   if (id !== current) return; // the user switched projects while this was loading
-  $("hTitle").textContent = $("barTitle").textContent = p.name; $("hPath").textContent = p.path;
+  $("hTitle").textContent = $("barTitle").textContent = p.name; 
+  $("hPath").textContent = p.path + ((p.also_in || []).length ? " + " + p.also_in.join(" + ") : "") + (p.installs ? " · installs in " + p.installs : "");
   if (p.team.some(a => !NAMES[a])) await loadProjects(); // added on another screen
   drawTeam(p);
   drawSteps(p.research);
@@ -1220,6 +1232,20 @@ $("pullsBtn").onclick = async () => {
   }).join("");
 };
 $("pullsClose").onclick = () => $("pullsBox").close();
+let foldersOf = null;
+$("foldersBtn").onclick = async () => {
+  const p = await api("/api/projects/" + (foldersOf = current));
+  $("fMain").value = p.path; $("fAlso").value = (p.also_in || []).join("\n"); $("fInstalls").value = p.installs || ""; $("fErr").textContent = "";
+  $("foldersBox").showModal();
+};
+$("fCancel").onclick = () => $("foldersBox").close();
+$("foldersForm").onsubmit = async e => {
+  e.preventDefault();
+  try {
+    await api(`/api/projects/${foldersOf}/folders`, {path: $("fMain").value, also: $("fAlso").value, installs: $("fInstalls").value});
+    $("foldersBox").close(); loadProjects(); refresh();
+  } catch (err) { $("fErr").textContent = err.message; }
+};
 $("teamBtn").onclick = async () => {
   await loadProjects();
   drawChoice($("teamList"), team);

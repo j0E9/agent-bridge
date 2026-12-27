@@ -3,7 +3,7 @@
 
 The team can be any mix of Claude Code, Codex and other models, local or cloud.
 When you (or one agent) send a message to an agent, the bridge runs that agent
-in the project folder, continuing the same session each time: Claude and Codex through
+in the project's folder, or where you tell it to work (folders.py), continuing the same session each time: Claude and Codex through
 their command-line tools, other models through llm.py.
 With auto-relay on, each reply is passed to the next agent in the team until one of them
 ends with [DONE], a limit you set is reached, or you press Stop.
@@ -32,6 +32,7 @@ from urllib.parse import parse_qs, quote, urlparse
 import anywhere
 import attach
 import clis
+import folders
 import keys
 import llm
 import made
@@ -744,12 +745,19 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
         cmd += ["--model", spec["model"]]
     if spec.get("effort"):
         cmd += ["--effort", spec["effort"]]
-    cmd += ["--allowedTools", "WebSearch"]
+    # It may read in any folder, except where keys are kept.
+    cmd += ["--allowedTools", "WebSearch", "Read", "Glob", "Grep",
+            "--disallowedTools", *(f"Read(~/{x})" for x in (
+                ".ssh/**", ".aws/**", ".gnupg/**", ".claude/.credentials.json", ".codex/auth.json", ".agent-bridge/keys.json",
+                ".agent-bridge/accounts/*/.credentials.json", ".agent-bridge/accounts/*/auth.json"))]
     # Attached files are outside the project; also for messages that arrive while it works.
     FILES.folder(project["id"]).mkdir(parents=True, exist_ok=True)
     cmd += ["--add-dir", str(FILES.folder(project["id"]))]
     if project.get("also"):  # it works in a folder of its own and reads the project's
         cmd += ["--add-dir", project["also"]]
+    for d in [*(project.get("also_in") or []), project.get("installs")]:
+        if d and os.path.isdir(d):
+            cmd += ["--add-dir", d]
     sid = project["sessions"].get(agent)
     if sid:
         cmd += ["--resume", sid]
@@ -822,7 +830,7 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
 
     proc_holder["steer"] = steer
     code, out, err = run_cli(cmd, user_line(prompt), project["path"], proc_holder, on_event, keep_open=True,
-                             env=SETUP.env(account_of(agent)))
+                             env=folders.env(project, SETUP.env(account_of(agent))))
     data = None
     for line in reversed(out.strip().splitlines()):
         try:
@@ -1002,8 +1010,8 @@ def ask_codex_live(project, prompt, proc_holder, progress=None, agent="codex"):
     proc_holder["steer"] = steer
     hello = {"id": 0, "method": "initialize", "params": {
         "clientInfo": {"name": "agent_bridge", "title": "Agent Bridge", "version": VERSION}}}
-    code, out, err = run_cli([find_cli("codex"), *CODEX_WEB, "app-server"], json.dumps(hello) + "\n", project["path"],
-                             proc_holder, on_event, keep_open=True, env=SETUP.env(account_of(agent)))
+    code, out, err = run_cli([find_cli("codex"), *CODEX_WEB, *folders.codex_args(project), "app-server"], json.dumps(hello) + "\n", project["path"],
+                             proc_holder, on_event, keep_open=True, env=folders.env(project, SETUP.env(account_of(agent))))
     with lock:
         st["done"] = True
     if not st["started"]:
@@ -1021,7 +1029,7 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
     fd, last_file = tempfile.mkstemp(prefix="bridge-codex-", suffix=".txt")
     os.close(fd)
     try:
-        cmd = [find_cli("codex"), *CODEX_WEB, "exec", "--json", "--skip-git-repo-check",
+        cmd = [find_cli("codex"), *CODEX_WEB, *folders.codex_args(project), "exec", "--json", "--skip-git-repo-check",
                "--output-last-message", last_file]
         if spec.get("model"):
             cmd += ["-m", spec["model"]]
@@ -1046,7 +1054,8 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
             if what and progress:
                 progress(what)
 
-        code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event, env=SETUP.env(account_of(agent)))
+        code, out, err = run_cli(cmd, prompt, project["path"], proc_holder, on_event,
+                                 env=folders.env(project, SETUP.env(account_of(agent))))
         last_text = ""
         for line in out.splitlines():
             try:
@@ -1076,11 +1085,11 @@ def ask_codex_exec(project, prompt, proc_holder, progress=None, agent="codex"):
             pass
 
 
-def run_command(command, cwd, proc_holder, minutes=10):
+def run_command(command, cwd, proc_holder, minutes=10, env=None):
     """Run a command for a plain model and return what it printed."""
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if sys.platform == "win32" else {"start_new_session": True}
     proc = subprocess.Popen(command, shell=True, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", **kwargs)
+                            stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", env=env, **kwargs)
     proc_holder["proc"] = proc
     if proc_holder.get("stopped"):
         kill_tree(proc)
@@ -1112,14 +1121,15 @@ def ask_llm(project, system, message, proc_holder, progress, agent, mode):
     run = None
     if access == "full" and auto_commands():
         def run(command):
-            out = run_command(command, project["path"], proc_holder)
+            out = run_command(command, project["path"], proc_holder, env=folders.env(project))
             url = pulls.created(command, out)
             if url and proc_holder.get("pull"):
                 proc_holder["pull"](url)
             return out
     return llm.ask(spec, KEYS.get(agent, spec["url"]), project["path"], system, message,
                    chat_file(project["id"], agent, sid), proc_holder, progress or (lambda text: None),
-                   write=access in ("edit", "full"), run=run, files=proc_holder.get("files"), timeout=CONFIG["timeout_minutes"] * 60)
+                   write=access in ("edit", "full"), run=run, files=proc_holder.get("files"),
+                   timeout=CONFIG["timeout_minutes"] * 60, also=project.get("also_in") or [], closed=[HOME])
 
 
 def run_agent(agent, project, system, message, proc_holder, progress, mode):
@@ -1302,6 +1312,7 @@ class Lane:
         team_rule = TEAM_RULE.format(me=AGENTS[agent], next=names[0], roster="; ".join(
             f"{AGENTS[a]} ({abilities(a)})" for a in others)) if others else ""
         parts = [self.rules(job["mode"], others), LIVE_RULE.format(other=name, mark=mark) if others else SOLO_LIVE, LATEST_RULE]
+        where = folders.rule(p)
         if relay and not local:
             parts.append(NOTE_RULE.format(other="that teammate" if many else name, mark=mark))
         if others and (many or plain or spec_of(others[0])["kind"] == "llm"):
@@ -1314,14 +1325,14 @@ class Lane:
         elif relay and job["how"] == "decide":
             parts.append(DECIDE.format(mark=mark) + (FIND_RULE if job["mode"] == "auto" and not local else ""))
         parts.append(REPLY_RULE.format(other="NAME (the teammate)" if many else name))
-        system = " ".join(parts)
+        system = where + " ".join(parts)
         if plain:  # it gets its instructions anew each time
             team_parts = [team_rule] + parts[3:-1] if others else []
             system = PLAIN_RULES.format(
                 me=AGENTS[agent], project=p["name"], work=PLAIN_WORK[job["mode"]], ask=ASK_MARK,
                 diagram="" if local else PLAIN_DIAGRAM,
                 check="Never ask the user to test or confirm your work: ask a teammate. " if others else "",
-                team=" ".join(dict.fromkeys(team_parts)), done=PLAIN_DONE[job["mode"]].format(done=DONE_MARK) if others else "")
+                team=" ".join(dict.fromkeys(team_parts)), done=PLAIN_DONE[job["mode"]].format(done=DONE_MARK) if others else "") + "\n" + where
         elif first:
             system = (PREAMBLE if others else SOLO_PREAMBLE).format(me=AGENTS[agent], other=" and ".join(names), project=p["name"],
                                      others_are="other AI agents" if many else "another AI coding agent",
@@ -1362,6 +1373,8 @@ class Lane:
         if job["holder"].get("stopped"):
             self.worker.ends.append(None)
             self.say("user", f"{name_of(agent)} stopped.", "info", sender="bridge")
+            return
+        if self.move(job, reply):
             return
         changed = job["holder"].get("changed") if plain and abilities(agent) != ACCESS["read"] and job["mode"] in MAKES else None
         facts = None if changed is None else FACTS.format(
@@ -1420,6 +1433,24 @@ class Lane:
                 self.say("user", f"The team reached its limit of messages. {name_of(agent)} writes the final report.",
                          "info", sender="bridge")
                 self.put(new_job("bridge", CLOSING, False, job["mode"], group=job["group"]))
+
+    def move(self, job, reply):
+        """The user wants the work, or installs, in another folder: change to it and go on. True if this reply is dealt with."""
+        found, said = folders.marks(reply)
+        if not found or job.get("moves", 0) >= 3:
+            return False
+        if said.strip():
+            self.say("user", said.replace(DONE_MARK, "").replace(ANSWER_MARK, "").replace(WAIT_MARK, "").strip() or "(empty reply)")
+        text = job.get("told") or job["text"]
+        try:
+            what = change_folders(self.pid, found, self)
+            note = folders.MOVED.format(what=what, text=text)
+        except ValueError as e:
+            note = folders.REFUSED.format(why=e, ask=ASK_MARK, text=text)
+        again = {**new_job(job["sender"], note, job["relay"], job["mode"], confirming=job["confirming"], how=job["how"],
+                           group=job["group"], files=job["files"]), "told": text, "moves": job.get("moves", 0) + 1}
+        self.put(again)
+        return True
 
     def find_ideas(self, p, job, reply, relay, others):
         """The team wants the search in steps: start it. True if this reply is dealt with."""
@@ -1510,6 +1541,69 @@ class Lane:
         self.say(to, shown, kind, live=any(x.job is not None for x in lanes), changed=changed)
         for lane in lanes:
             lane.deliver(new_job(self.agent, text, job["relay"], job["mode"], confirming=confirming, group=job["group"]))
+
+
+def change_folders(pid, found, lane=None):
+    """Change where the team works: found is [(kind, folder)], see folders.marks(). Returns a sentence that says what changed.
+    lane: the AI that asks for it; then the user must have named the folder. ValueError says why it can't be done."""
+    p = read_project(pid)
+    said = [m["text"] for m in p["messages"] if m["from"] == "user"]
+    new = {"path": p["path"], "also_in": list(p.get("also_in") or []), "installs": p.get("installs") or ""}
+    paths = []
+    for kind, text in found:  # check all of them before anything is made
+        path = folders.full(text, [HOME.resolve()])
+        same_drive = kind == "install" and folders.WIN and path.drive.lower() == Path(p["path"]).drive.lower()
+        if lane and not same_drive and not folders.allowed(path, said, [p["path"], *new["also_in"], new["installs"]]):
+            raise ValueError(f"The user hasn't named {path} or its drive.")
+        paths.append((kind, path))
+    for kind, path in paths:
+        path = folders.make(path)
+        if kind == "work":
+            new.update(path=path, also_in=[])
+        elif kind == "install":
+            new["installs"] = path
+    new["also_in"] = list(dict.fromkeys(new["also_in"] + [str(x) for k, x in paths if k == "also work"]))
+    return set_folders(pid, new, lane)
+
+
+def set_folders(pid, new, lane=None):
+    """Save the folders, and tell the user and the AIs at work."""
+    old = read_project(pid)
+
+    def save(p):
+        for m in p["messages"]:  # files that were shown stay where they are
+            for f in m.get("made") or []:
+                f.setdefault("root", p["path"])
+        p.update(new)
+    update_project(pid, save)
+    what = []
+    if os.path.normcase(new["path"]) != os.path.normcase(old["path"]):
+        what.append(f"The team now works in {new['path']}.")
+    more = [x for x in new["also_in"] if x not in (old.get("also_in") or [])]
+    if more:
+        what.append(f"The team can now also change files in {' and '.join(more)}.")
+    if new["installs"] and new["installs"] != old.get("installs"):
+        what.append(f"Installs, downloads and temporary files now go in {new['installs']}.")
+    if not new["installs"] and old.get("installs"):
+        what.append("Installs go to their normal places again.")
+    if [x for x in old.get("also_in") or [] if x not in new["also_in"]] and not what:
+        what.append(f"The team now works only in {new['path']}.")
+    if not what:
+        return f"You already work in {new['path']}."
+    what = " ".join(what)
+    add_message(pid, "bridge", "user", what, kind="info")
+    others = [x for x in list(worker_for(pid).lanes.values()) if x is not lane]
+    for x in others:
+        with x.lock:
+            steer = x.job and not x.job.get("step") and not x.job["holder"].get("stopped") and x.job["holder"].get("steer")
+            if steer:
+                steer(folders.TEAM_MOVED.format(what=what), None)
+    if old.get("made_folder") and new["path"] != old["path"] and not any(x.busy for x in others):
+        try:
+            os.rmdir(old["path"])  # made for this project and never used; it only goes if it is empty
+        except OSError:
+            pass
+    return what
 
 
 def name_of(who):
@@ -1605,7 +1699,8 @@ class ProjectWorker:
         """The files the team made for the user and hasn't shown yet: see made.find()."""
         alone = not any(x.busy for x in list(self.lanes.values()) if x is not lane)
         try:
-            return made.find(read_project(self.pid)["path"], self.since, self.shown, reply, alone)
+            p = read_project(self.pid)
+            return made.find_all([p["path"], *(p.get("also_in") or [])], self.since, self.shown, reply, alone)
         except (OSError, TypeError):  # the folder or the project is gone
             return None
 
@@ -2073,6 +2168,8 @@ class Handler(BaseHTTPRequestHandler):
                  "sessions": {"claude": None, "codex": None}, "messages": []}
             if team:
                 p["team"] = list(dict.fromkeys(team))
+            if data.get("new"):
+                p["made_folder"] = True
             with STORE_LOCK:
                 write_project(p)
             return self.send_json(p)
@@ -2166,6 +2263,17 @@ class Handler(BaseHTTPRequestHandler):
                 worker_for(pid).stop(agent)
                 add_message(pid, "bridge", "user",
                             f"Stop requested{f' for {AGENTS[agent]}' if agent else ''}.", kind="info")
+                return self.send_json({"ok": True})
+            if action == "folders":  # the user sets them, instead of saying it in a message
+                try:
+                    main = folders.full(data.get("path") or "", [HOME.resolve()])
+                    also = [folders.full(x, [HOME.resolve()]) for x in str(data.get("also") or "").splitlines() if x.strip()]
+                    installs = str(data.get("installs") or "").strip()
+                    installs = folders.full(installs, [HOME.resolve()]) if installs else None
+                    set_folders(pid, {"path": folders.make(main), "also_in": list(dict.fromkeys(folders.make(x) for x in also if x != main)),
+                                      "installs": folders.make(installs) if installs else ""})
+                except ValueError as e:
+                    return self.send_json({"error": str(e)}, 400)
                 return self.send_json({"ok": True})
             if action == "team":
                 team = data.get("team")
