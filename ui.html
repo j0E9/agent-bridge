@@ -99,6 +99,7 @@
   #working .clock { color:var(--muted); margin-left:6px; font-variant-numeric:tabular-nums; }
   #working ol { margin:6px 0 0; padding-left:20px; color:var(--muted); }
   #working li:last-child { color:var(--text); }
+  #working .jobs > div { margin-top:6px; } #working .jobs .dot { color:var(--who); }
   .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:currentColor; margin-right:6px; animation:pulse 1.2s infinite; }
   @keyframes pulse { 50% { opacity:.25; } }
   #settings label { display:block; font-size:12px; color:var(--muted); margin-bottom:6px; }
@@ -984,6 +985,11 @@ $("text").oninput = () => { suggest(); hint(); };
 $("text").onblur = () => { picks = []; drawPicks(); };
 
 let working = [];
+function clock(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60;
+  return h ? `${h}h ${String(m).padStart(2, "0")}m` : m ? `${m}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
+}
 function drawWorking() {
   let box = $("working");
   if (!working.length) { if (box) box.remove(); return; }
@@ -999,15 +1005,24 @@ function drawWorking() {
       el = document.createElement("div"); el.className = "lane"; el.dataset.agent = w.agent;
       el.style.setProperty("--who", color(w.agent));
       el.innerHTML = `<button title="Stop only ${esc(NAMES[w.agent])}">Stop</button><span class="who"><span class="dot"></span>` +
-        `${esc(NAMES[w.agent])} is working</span><span class="clock"></span><ol></ol>`;
+        `<span class="does"></span></span><span class="clock"></span><ol></ol><div class="jobs"></div>`;
       el.querySelector("button").onclick = () => api(`/api/projects/${current}/stop`, {agent: w.agent}).then(refresh);
       box.lastChild.before(el);
     }
-    const secs = Math.max(0, Math.round(Date.now() / 1000 - w.offset - w.started));
-    el.querySelector(".clock").textContent = secs >= 60 ? `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s` : `${secs}s`;
+    const now = Date.now() / 1000 - w.offset, jobs = w.background || [];
+    const does = `${NAMES[w.agent]} is ${w.waits ? `waiting for ${jobs.length > 1 ? jobs.length + " long jobs" : "a long job"}` : "working"}`;
+    if (el.dataset.does !== does) el.querySelector(".does").textContent = el.dataset.does = does;
+    el.querySelector(".clock").textContent = clock(now - w.started);
     const steps = w.activity.length ? w.activity : [{text: "starting up"}];
-    const now = steps.map(s => `<li>${esc(s.text)}</li>`).join(""); // only when it changed, so its text can be selected
-    if (el.dataset.steps !== now) { el.dataset.steps = now; el.querySelector("ol").innerHTML = now; }
+    // Only when it changed, so its text can be selected. The clocks change every second.
+    const list = steps.map((s, i) => `<li>${esc(s.text)}${s.t && i === steps.length - 1 ? `<span class="clock"></span>` : ""}</li>`).join("");
+    if (el.dataset.steps !== list) { el.dataset.steps = list; el.querySelector("ol").innerHTML = list; }
+    const last = steps[steps.length - 1], lastClock = el.querySelector("li .clock"); // how long a slow step takes
+    if (lastClock) lastClock.textContent = !w.waits && now - last.t >= 60 ? `for ${clock(now - last.t)}` : "";
+    const rows = jobs.map(j => `<div><span class="dot"></span>Running in the background: <b>${esc(j.name)}</b><span class="clock"></span></div>`).join("") +
+      (w.waits ? `<div class="cli">It goes on by itself when ${jobs.length > 1 ? "they are" : "this is"} done.</div>` : "");
+    if (el.dataset.jobs !== rows) { el.dataset.jobs = rows; el.querySelector(".jobs").innerHTML = rows; }
+    el.querySelectorAll(".jobs .clock").forEach((c, i) => c.textContent = clock(now - jobs[i].started));
   }
   if (follow) toBottom();
 }
