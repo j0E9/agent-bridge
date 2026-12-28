@@ -20,6 +20,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.WindowManager;
 import android.view.inputmethod.InputMethodManager;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
@@ -41,15 +42,22 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
 import com.google.zxing.integration.android.IntentIntegrator;
 import com.google.zxing.integration.android.IntentResult;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.FilterOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.security.cert.CertificateException;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
+import java.util.Locale;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 /** Connects to Agent Bridge on the computer and shows its page. */
 public class MainActivity extends Activity {
@@ -61,7 +69,8 @@ public class MainActivity extends Activity {
     private WebView web;          // null unless the chat is on screen
     private String address = "";  // the computer's address the chat uses
     private int attempt = 0;      // answers of older attempts are ignored
-    private boolean away = false;
+    private boolean away = false, inFront = false;
+    private boolean getting = false; // an app to install is on its way
     private String saving;  // the file on the computer the user is choosing a place for
     private ValueCallback<Uri[]> chosen;  // waits for the files the user is choosing
 
@@ -160,6 +169,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        inFront = false;
         away = chosen == null && saving == null; // choosing files covers this screen for a moment
         if (web != null) web.onPause();
     }
@@ -167,6 +177,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onStart() {
         super.onStart();
+        inFront = true;
         if (web != null) web.onResume();
         if (away && web != null) connect(); // the phone or the computer may have changed networks
         away = false;
@@ -186,7 +197,7 @@ public class MainActivity extends Activity {
         s.setDomStorageEnabled(true); // remembers the last opened project
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
-        s.setUserAgentString(s.getUserAgentString() + " AgentBridge/2"); // tells the page: 1 can attach files, 2 can save them too
+        s.setUserAgentString(s.getUserAgentString() + " AgentBridge/3"); // tells the page: 1 can attach files, 2 save them, 3 install apps
         web.setWebChromeClient(new WebChromeClient() { // also shows the page's confirm and prompt boxes
             @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> answer, FileChooserParams wanted) {
                 give(null);
@@ -201,6 +212,7 @@ public class MainActivity extends Activity {
             Uri file = Uri.parse(from);
             String path = file.getEncodedPath();
             if (!at.equals(file.getEncodedAuthority()) || path == null || !path.startsWith("/api/projects/")) return;
+            if (file.getQueryParameterNames().contains("install")) { install(path + "?save", file.getLastPathSegment(), size); return; }
             saving = path + "?save";
             try {
                 startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -283,6 +295,65 @@ public class MainActivity extends Activity {
             }
         }).show();
     }
+
+    /** Gets an app the AIs built and hands it to Android, which asks the user before it installs anything. */
+    private void install(String path, String name, long size) {
+        if (getting) return;
+        getting = true;
+        String from = address;
+        AtomicBoolean stop = new AtomicBoolean();
+        AlertDialog box = new AlertDialog.Builder(this).setTitle("Getting " + name).setMessage("Starting...")
+                .setCancelable(false).setNegativeButton("Cancel", (d, w) -> stop.set(true)).show();
+        box.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        File app = new File(getCacheDir(), "apps/app.apk"); // one at a time, so old ones don't fill the phone
+        new Thread(() -> {
+            String problem = null;
+            app.getParentFile().mkdirs();
+            try (OutputStream out = new FilterOutputStream(new FileOutputStream(app)) {
+                private long done, told;
+                @Override public void write(byte[] b, int at, int n) throws IOException {
+                    if (stop.get()) throw new IOException("Cancelled.");
+                    out.write(b, at, n);
+                    done += n;
+                    if (done - told < 300_000) return;
+                    told = done;
+                    String now = size > 0 ? done * 100 / size + "% of " + mb(size) : mb(done);
+                    runOnUiThread(() -> box.setMessage(now));
+                }
+            }) {
+                computer.download(from, path, out);
+            } catch (IOException | RuntimeException e) {
+                problem = e.getMessage() == null ? "The connection was lost." : e.getMessage();
+            }
+            if (problem == null && getPackageManager().getPackageArchiveInfo(app.getPath(), 0) == null)
+                problem = "Android can't read this app. It may be damaged, or made for a newer Android.";
+            if (problem != null) app.delete();
+            String failed = problem;
+            runOnUiThread(() -> {
+                getting = false;
+                if (isFinishing() || isDestroyed()) return;
+                box.dismiss();
+                if (stop.get()) app.delete();
+                else if (failed != null) new AlertDialog.Builder(this).setTitle("Couldn't get the app").setMessage(failed)
+                        .setNegativeButton("Close", null).show();
+                else if (inFront) openInstaller(app);
+                else new AlertDialog.Builder(this).setTitle(name + " is ready") // Android lets only the app in front open a screen
+                        .setNegativeButton("Close", null).setPositiveButton("Install", (d, w) -> openInstaller(app)).show();
+            });
+        }).start();
+    }
+
+    private void openInstaller(File app) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(FileProvider.getUriForFile(this, getPackageName() + ".apps", app), "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION));
+        } catch (ActivityNotFoundException e) {
+            Toast.makeText(this, "This phone doesn't allow installing apps.", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private static String mb(long bytes) { return String.format(Locale.ROOT, "%.1f MB", bytes / 1048576.0); }
 
     private static Uri[] filesIn(Intent data) {
         if (data == null) return null;

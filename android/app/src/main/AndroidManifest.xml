@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- To install apps the AIs built. Android still asks the user each time. -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
 
     <application
@@ -30,6 +32,14 @@
                 <data android:scheme="agentbridge" android:host="pair" />
             </intent-filter>
         </activity>
+        <!-- Lets Android's installer read the app that was just fetched, and nothing else. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.apps"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/apps" />
+        </provider>
         <!-- The QR reader is sideways by default; let it follow the phone. -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

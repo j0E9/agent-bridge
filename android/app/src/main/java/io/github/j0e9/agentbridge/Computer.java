@@ -12,6 +12,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.ProtocolException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -116,7 +117,9 @@ final class Computer {
 
     /** Copies a file of the paired computer to out. */
     void download(String address, String path, OutputStream out) throws IOException {
-        Reply r = request(address, path, null, fingerprint(), token(), out);
+        Reply r;
+        try { r = request(address, path, null, fingerprint(), token(), out); }
+        catch (ProtocolException e) { throw new IOException("The connection was lost. Try again."); } // it ended too early
         if (r.status == 404) throw new IOException("The file is no longer on the computer.");
         if (r.status != 200) throw new IOException("Error " + r.status);
     }

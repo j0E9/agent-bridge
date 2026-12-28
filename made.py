@@ -1,11 +1,13 @@
-"""Files the AIs make for the user: pictures, videos, PDFs and other documents.
+"""Files the AIs make for the user: pictures, videos, PDFs, other documents and Android apps.
 
 They stay in the folder the team works in. A message only remembers where they are:
 "made": [{"path", "name", "size", "kind", "time"}], so the page can show them, open them and save a copy."""
 import os
+import re
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 MAX_SHOWN = 12
@@ -20,11 +22,25 @@ TYPES = {
              ".ods": "application/vnd.oasis.opendocument.spreadsheet", ".odp": "application/vnd.oasis.opendocument.presentation",
              ".rtf": "application/rtf", ".epub": "application/epub+zip", ".zip": "application/zip",
              ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"},
+    "app": {".apk": "application/vnd.android.package-archive"},  # the phone app can install it
     # Code work changes these all the time, so they only count when the reply names them.
     "text": {".html": "text/html", ".htm": "text/html", ".md": "text/markdown", ".txt": "text/plain", ".csv": "text/csv"},
 }
 KIND = {end: kind for kind, ends in TYPES.items() for end in ends}
-SKIP = {"node_modules", "bower_components", "__pycache__", "venv", "env", "site-packages", "vendor", "target"}
+# "intermediates" is where Android builds keep half-finished copies.
+SKIP = {"intermediates", "node_modules", "bower_components", "__pycache__", "venv", "env", "site-packages", "vendor", "target"}
+
+
+def signed(path):
+    """Whether an Android app is signed. Android refuses others: builds leave them behind as steps on the way."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            if any(re.fullmatch(r"META-INF/[^/]+\.(RSA|DSA|EC)", n) for n in z.namelist()):
+                return True
+            z.fp.seek(z.start_dir - 16)  # newer signatures end right before the list of files
+            return z.fp.read(16) == b"APK Sig Block 42"
+    except (OSError, ValueError, zipfile.BadZipFile):
+        return False
 
 
 def content_type(name):
@@ -49,12 +65,15 @@ def find(root, since, shown, reply, all_of_them=True, seconds=5):
                 continue
             path = Path(folder, name)
             named = name.lower() in reply
-            if not named and (kind == "text" or not all_of_them):
+            if not named and (kind == "text" or not all_of_them
+                              or kind == "app" and (name.lower().endswith("-androidtest.apk") or not signed(path))):
                 continue
             try:
                 s = path.stat()
                 # A copied file keeps its old date of change, but not this other one.
-                if not s.st_size or max(s.st_mtime, s.st_ctime) < since or not path.resolve().is_relative_to(top):
+                # An app may have been built before the user asked for it.
+                old = max(s.st_mtime, s.st_ctime) < since and not (kind == "app" and named)
+                if not s.st_size or old or not path.resolve().is_relative_to(top):
                     continue
             except OSError:
                 continue
@@ -64,6 +83,12 @@ def find(root, since, shown, reply, all_of_them=True, seconds=5):
                                                      "kind": "file" if kind == "text" else kind, "time": s.st_mtime}))
     got.sort(key=lambda g: g[:2])
     shown.update({f["path"]: f["time"] for _, _, f in got})
+    # Flutter puts the same app in two folders. Apps come first: their icons and pictures could push them off the list.
+    apps, one_named = {}, any(g[2]["kind"] == "app" and not g[0] for g in got)
+    for g in got:
+        if g[2]["kind"] == "app" and not (g[0] and one_named):
+            apps.setdefault((g[2]["name"], g[2]["size"]), g)
+    got = [*apps.values(), *(g for g in got if g[2]["kind"] != "app")]
     return [f for _, _, f in got[:MAX_SHOWN]], max(0, len(got) - MAX_SHOWN)
 
 
