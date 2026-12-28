@@ -3,6 +3,8 @@ Run: python tests/test_team.py"""
 import http.client
 import json
 import os
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -525,7 +527,7 @@ class LongJobs(Base):
             w = self.project("claude")
             self.say(w, "claude", "x")
             p = self.wait(w)
-            self.assertEqual(p["messages"][-1]["text"], "finished")
+            self.assertEqual([m["text"] for m in p["messages"]], ["x", "started", "finished"])  # seen before the job is done
         finally:
             b.run_cli, b.find_cli = real, find
         self.assertEqual(seen, [([], False), (["Long count"], False), (["Long count"], False), (["Long count"], True),
@@ -534,6 +536,60 @@ class LongJobs(Base):
         lane = w.lane("claude")
         lane.show_background([], True)
         self.assertFalse(lane.background["waits"])
+
+    def run_fake(self, reply):
+        """A program that answers like Claude and leaves a server running, which would keep it waiting."""
+        fake = self.dir / "fake.py"
+        fake.write_text(f"""
+import json, subprocess, sys
+asked = json.loads(sys.stdin.readline())
+p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(40)"], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+open("pid", "w").write(str(p.pid))
+for ev in ({{"type": "user", "isReplay": True, "uuid": asked["uuid"]}},
+           {{"type": "system", "subtype": "background_tasks_changed", "tasks": [{{"description": "The server"}}]}},
+           {{"type": "result", "result": {reply!r}, "session_id": "s"}}):
+    print(json.dumps(ev), flush=True)
+p.wait()
+""", encoding="utf-8")
+        if sys.platform == "win32":
+            cli = self.dir / "claude.cmd"
+            cli.write_text(f'@"{sys.executable}" "{fake}"\n')
+        else:
+            cli = self.dir / "claude"
+            cli.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{fake}"\n')
+            cli.chmod(0o755)
+        find, b.find_cli = b.find_cli, lambda n: str(cli)
+        try:
+            w = self.project("claude")
+            start = time.time()
+            self.say(w, "claude", "x")
+            p = self.wait(w)
+        finally:
+            b.find_cli = find
+        pid = int((Path(p["path"]) / "pid").read_text())
+        if sys.platform == "win32":
+            alive = str(pid) in subprocess.run(["tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True).stdout
+        else:
+            alive = subprocess.run(["ps", "-p", str(pid)], capture_output=True).returncode == 0
+        if alive:
+            os.kill(pid, signal.SIGTERM)
+        return p["messages"][1:], alive, time.time() - start
+
+    def test_a_server_does_not_hold_up_the_answer(self):
+        for reply in ("Ready.\n[DONE]", "Ready.\n[KEEP RUNNING]"):
+            messages, alive, took = self.run_fake(reply)
+            self.assertEqual([m["kind"] for m in messages], ["info", "message"], messages)
+            self.assertIn("The server", messages[0]["text"])
+            self.assertTrue(messages[1]["text"].startswith("Ready."))
+            self.assertNotIn("KEEP", messages[1]["text"])
+            self.assertTrue(alive, "the server must stay on")
+            self.assertLess(took, 20)
+
+    def test_what_ends_the_work(self):
+        for text, ends in (("a\n[DONE]", True), ("a [ANSWER]\n", True), ("a\n[ASK USER] Which?", True),
+                           ("a\n[KEEP RUNNING]\n[WAITING]", True), ("I'll report the result.", False), ("a\n[WAITING]", False)):
+            self.assertEqual(b.finished_reply(text), ends, text)
 
 
 class Settings(Base):

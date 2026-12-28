@@ -124,6 +124,7 @@ DONE_MARK = "[DONE]"
 ASK_MARK = "[ASK USER]"
 WAIT_MARK = "[WAITING]"
 FIND_MARK = "[FIND IDEAS]"  # the team wants the search in steps, see research.py
+KEEP_MARK = "[KEEP RUNNING]"  # what it left running never ends by itself, such as a server
 ANSWER_MARK = "[ANSWER]"  # done, and too small to be checked by a teammate
 MODES = ("auto", "build", "research", "discuss")
 MAKES = ("auto", "build", "research")  # modes in which the agents make files and check each other's work
@@ -321,6 +322,12 @@ SOLO_RULES["auto"] = ("[Mode: You decide] Decide what the user's message needs: 
 SOLO_ASK = "If a decision truly needs the user, end your reply with the line {ask} followed by one short question. "
 SOLO_LIVE = ("You may get new messages from the user while you work. Take them into account right away along with your "
              "current task, without starting over.")
+
+# For Claude: Agent Bridge waits for its background commands, so that it can go on with their result.
+KEEP_RULE = ("If you leave something running that doesn't end by itself, such as the server of an app the user wants to try, "
+             "write the line " + KEEP_MARK + " in your final reply, above any other closing mark. Else the user's next "
+             "step waits until it ends. Don't write it for a job whose result you still need.")
+STILL_RUNS = "Still running on the computer: {what}. It goes on until the computer is turned off or you ask {who} to stop it."
 
 # Extra rules for teams of three or more, or with a plain model in them.
 TEAM_RULE = ("[Team] You are {me}. Your teammates: {roster}. Give each part to the one who can do it. "
@@ -589,6 +596,46 @@ def kill_tree(proc):
         proc.kill()
 
 
+def children(pid):
+    """The programs that this one started itself (Windows)."""
+    import ctypes
+    from ctypes import wintypes
+
+    class Entry(ctypes.Structure):
+        _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
+                    ("heap", ctypes.c_size_t), ("module", wintypes.DWORD), ("threads", wintypes.DWORD),
+                    ("parent", wintypes.DWORD), ("priority", wintypes.LONG), ("flags", wintypes.DWORD),
+                    ("exe", wintypes.WCHAR * 260)]
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    for name in ("Process32FirstW", "Process32NextW"):
+        getattr(k, name).argtypes = [wintypes.HANDLE, ctypes.POINTER(Entry)]
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    snap, e, out = k.CreateToolhelp32Snapshot(2, 0), Entry(), []
+    e.size = ctypes.sizeof(Entry)
+    more = k.Process32FirstW(snap, ctypes.byref(e))
+    while more:
+        if e.parent == pid:
+            out.append(e.pid)
+        more = k.Process32NextW(snap, ctypes.byref(e))
+    k.CloseHandle(snap)
+    return out
+
+
+def leave_running(proc):
+    """End a CLI, but not what it started, such as the server of the app it built."""
+    if proc.poll() is not None:
+        return
+    # From npm, claude is a .cmd file: a launcher with the real program below it.
+    if sys.platform == "win32" and str(proc.args[0]).lower().endswith((".cmd", ".bat")):
+        for pid in children(proc.pid):
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=15,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+    if proc.poll() is None:
+        proc.kill()
+
+
 def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False, env=None):
     """Run a CLI, feeding the prompt on stdin. Each JSON line of output is passed to
     on_event as it arrives, so the user sees what the agent is doing.
@@ -638,6 +685,10 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False, env=N
 
     def watch():
         while True:
+            if proc_holder.get("patient"):  # it only waits for a long job, which says nothing
+                if finished.wait(5):
+                    return
+                continue
             left = last_output + limit - time.monotonic()
             if left <= 0:
                 timed_out.set()
@@ -665,6 +716,10 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False, env=N
                         on_event(ev)
                     except Exception:
                         pass
+                if proc_holder.get("left"):  # what goes on may hold the output open, so don't wait for its end
+                    time.sleep(2)  # so it can save the conversation
+                    leave_running(proc)
+                    break
         proc.wait()
     finally:
         finished.set()
@@ -721,6 +776,11 @@ def claude_jobs(ev):
             at = t.get("start_time")
             out.append({"name": short(t.get("description") or "a command"), "started": at / 1000 if isinstance(at, (int, float)) else time.time()})
     return out
+
+
+def finished_reply(text):
+    """Is this the end of the work, so that there is no need to wait for what still runs in the background?"""
+    return KEEP_MARK in text or text.rstrip().endswith((DONE_MARK, ANSWER_MARK)) or split_ask(text)[0] is not None
 
 
 def codex_activity(ev):
@@ -789,6 +849,7 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
     state = {"closed": False, "started": False, "text": "", "results": 0, "jobs": [], "waits": False}
 
     def show_jobs(waits):
+        proc_holder["patient"] = bool(state["jobs"]) and waits
         if proc_holder.get("background"):
             proc_holder["background"](state["jobs"], waits)
 
@@ -803,6 +864,11 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
         with lock:
             state["closed"] = True
             proc_holder["close"]()
+
+    def let_go():
+        """The work is finished, but something it started never ends, such as a server: don't wait for that."""
+        finish()
+        proc_holder["left"] = [j["name"] for j in state["jobs"]]
 
     watch = pulls.Watcher(proc_holder.get("pull") or (lambda url: None))
 
@@ -849,7 +915,11 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
                 wait = threading.Timer(30, lambda: finish() if state["results"] == n and unread else None)
                 wait.daemon = True
                 wait.start()
+            elif state["jobs"] and finished_reply(ev.get("result") or ""):
+                let_go()
             else:
+                if state["jobs"] and proc_holder.get("interim"):  # don't keep it from the user until they are done
+                    proc_holder["interim"]((ev.get("result") or "").strip())
                 finish()
         what = claude_activity(ev)
         if what and progress:
@@ -1357,6 +1427,8 @@ class Lane:
             parts.append(TOGETHER.format(other=name, mark=mark, lead=AGENTS[lead]))
         elif relay and job["how"] == "decide":
             parts.append(DECIDE.format(mark=mark) + (FIND_RULE if job["mode"] == "auto" and not local else ""))
+        if spec_of(agent)["kind"] == "claude":
+            parts.append(KEEP_RULE)
         parts.append(REPLY_RULE.format(other="NAME (the teammate)" if many else name))
         system = where + " ".join(parts)
         if plain:  # it gets its instructions anew each time
@@ -1385,7 +1457,10 @@ class Lane:
         def interim(text):
             text = self.took(text or "")
             if text:
-                self.say("user", text.replace(DONE_MARK, "").replace(ANSWER_MARK, "").strip())
+                told = text
+                for mark in (DONE_MARK, ANSWER_MARK, WAIT_MARK, KEEP_MARK):
+                    told = told.replace(mark, "")
+                job["shown"] = text, self.say("user", told.strip(), made=self.worker.made(self, text))
 
         job["holder"].update(mode=job["mode"], files=older + job["files"], notes=notes, interim=interim, late=lambda j: None if j.get("queued") else self.put(j),
                              pull=lambda url: note_pull(self.pid, url, agent))
@@ -1395,7 +1470,9 @@ class Lane:
             nudge.daemon = True
             nudge.start()
         try:
-            reply = self.took(self.ask(p, system, message, job))
+            reply = self.took(self.ask(p, system, message, job)).replace(KEEP_MARK, "").strip()
+            if job["holder"].get("left"):
+                self.say("user", STILL_RUNS.format(what=", ".join(job["holder"]["left"]), who=name_of(agent)), "info", sender="bridge")
             update_project(self.pid, lambda q: q.setdefault("seen", {}).update({agent: seen}))
         finally:
             if nudge:
@@ -1457,7 +1534,9 @@ class Lane:
             to = to[:1] + [a for a in to[1:] if self.worker.take_hop()]
             self.pass_on(job, to if len(to) > 1 else to[0], text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
             return
-        answer = self.say("user", reply or "(empty reply)", changed=changed, made=self.worker.made(self, reply))
+        shown, answer = job.get("shown") or (None, None)
+        if not reply or shown != reply:  # else the user has it already
+            answer = self.say("user", reply or "(empty reply)", changed=changed, made=self.worker.made(self, reply))
         self.worker.ends.append(answer)
         if wants_relay and not done:
             self.worker.ends.append(None)
