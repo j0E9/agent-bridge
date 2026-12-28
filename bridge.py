@@ -797,6 +797,9 @@ def claude_jobs(ev):
     return out
 
 
+JOBS_OVER = 20  # seconds Claude gets to go on after its last long job ended
+
+
 def finished_reply(text):
     """Is this the end of the work, so that there is no need to wait for what still runs in the background?"""
     return KEEP_MARK in text or text.rstrip().endswith((DONE_MARK, ANSWER_MARK)) or split_ask(text)[0] is not None
@@ -877,7 +880,12 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
     def steer(text, job):
         """Give Claude another message while it works. False if it has just finished."""
         with lock:
-            return bool(not state["closed"] and proc_holder.get("write") and proc_holder["write"](user_line(text)))
+            if state["closed"] or not proc_holder.get("write") or not proc_holder["write"](user_line(text)):
+                return False
+        if state["waits"]:  # it goes on now, also if its long job never ends
+            state["waits"] = False
+            show_jobs(False)
+        return True
 
     def finish():
         with lock:
@@ -895,8 +903,14 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
         watch.event(ev)
         kind = ev.get("type")
         if ev.get("subtype") == "background_tasks_changed":
+            waited = bool(state["jobs"]) and state["waits"]
             state["jobs"] = claude_jobs(ev)
             show_jobs(state["waits"])
+            if waited and not state["jobs"]:  # it goes on with the result by itself; if it has nothing to add, that's the end
+                n = state["results"]
+                wait = threading.Timer(JOBS_OVER, lambda: finish() if state["results"] == n and state["waits"] else None)
+                wait.daemon = True
+                wait.start()
         elif kind in ("assistant", "result"):  # after its reply it waits for its jobs, then goes on
             state["waits"] = kind == "result"
             show_jobs(state["waits"])
@@ -936,9 +950,11 @@ def ask_claude(project, prompt, proc_holder, progress=None, agent="claude"):
                 wait.start()
             elif state["jobs"] and finished_reply(ev.get("result") or ""):
                 let_go()
-            else:
-                if state["jobs"] and proc_holder.get("interim"):  # don't keep it from the user until they are done
+            elif state["jobs"]:
+                # It waits for them. Meanwhile the others get its reply, and it can still take messages: a job may never end.
+                if proc_holder.get("interim"):
                     proc_holder["interim"]((ev.get("result") or "").strip())
+            else:
                 finish()
         what = claude_activity(ev)
         if what and progress:
@@ -1474,11 +1490,17 @@ class Lane:
                     self.pass_on(job, others[names.index(to)], note, kind="note")
 
         def interim(text):
-            text = self.took(text or "")
+            text = self.took(text or "").strip()
             if text:
                 told = text
                 for mark in (DONE_MARK, ANSWER_MARK, WAIT_MARK, KEEP_MARK):
                     told = told.replace(mark, "")
+                named = [] if local or not relay else dict.fromkeys(n for n, _ in split_notes(told, names))
+                to = [a for a in (others[names.index(n)] for n in named) if self.worker.take_hop()]
+                if to and not job["holder"].get("stopped"):  # the teammate must not wait for a job that may never end
+                    job.update(handed=True, passed=text)
+                    self.pass_on(job, to if len(to) > 1 else to[0], told.strip())
+                    return
                 job["shown"] = text, self.say("user", told.strip(), made=self.worker.made(self, text))
 
         job["holder"].update(mode=job["mode"], files=older + job["files"], notes=notes, interim=interim, late=lambda j: None if j.get("queued") else self.put(j),
@@ -1502,6 +1524,8 @@ class Lane:
         if job["holder"].get("stopped"):
             self.worker.ends.append(None)
             self.say("user", f"{name_of(agent)} stopped.", "info", sender="bridge")
+            return
+        if reply and reply == job.get("passed"):  # its teammate has this reply already
             return
         if self.move(job, reply):
             return

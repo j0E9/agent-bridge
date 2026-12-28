@@ -596,6 +596,65 @@ p.wait()
             self.assertTrue(alive, "the server must stay on")
             self.assertLess(took, 20)
 
+    def relay_while_waiting(self, last):
+        """Claude hands over while a server runs. Returns what Codex got, what reached Claude, and the messages."""
+        real, find, over, got, live = b.run_cli, b.find_cli, b.JOBS_OVER, [], []
+        closed = threading.Event()
+
+        def task(*names):
+            return {"type": "system", "subtype": "background_tasks_changed", "tasks": [{"description": n} for n in names]}
+
+        def cli(cmd, prompt, cwd, holder, on_event=None, keep_open=False, env=None):
+            first = json.loads(prompt)["uuid"]
+            wrote = threading.Event()
+
+            def write(text):
+                live.append(json.loads(text))
+                wrote.set()
+                return True
+            holder.update(close=closed.set, write=write)
+            handover = {"type": "result", "result": "Ready.\n[TO CODEX] Please test it.", "session_id": "s"}
+            for ev in ({"type": "user", "isReplay": True, "uuid": first}, task("The server"), handover):
+                on_event(ev)
+            end = handover
+            if last:  # Codex's reply reaches it although the server still runs
+                self.assertTrue(wrote.wait(10))
+                self.assertFalse(b.worker_for(w.pid).lane("claude").background["waits"])
+                on_event({"type": "user", "isReplay": True, "uuid": live[0]["uuid"]})
+                end = {"type": "result", "result": last, "session_id": "s"}
+                on_event(end)
+            else:  # the job ends and Claude has nothing to add
+                on_event(task())
+            self.assertTrue(closed.wait(10))
+            return 0, json.dumps(end), ""
+
+        def codex(project, prompt, holder, progress=None, agent="codex"):
+            got.append(prompt)
+            return "It works." if last else "It works.\n[ANSWER]"
+        ask, b.ask_codex = b.ask_codex, codex
+        b.run_cli, b.find_cli, b.JOBS_OVER = cli, lambda n: n, 0.3
+        try:
+            w = self.project("claude", "codex")
+            self.say(w, "claude", "x", relay=True)
+            p = self.wait(w)
+        finally:
+            b.run_cli, b.find_cli, b.JOBS_OVER, b.ask_codex = real, find, over, ask
+        return got, live, p["messages"][1:]
+
+    def test_a_handover_does_not_wait_for_a_server(self):
+        got, live, messages = self.relay_while_waiting("All done.\n[ANSWER]")
+        self.assertEqual(len(got), 1)
+        self.assertIn("Please test it.", got[0])
+        self.assertIn("It works.", live[0]["message"]["content"][0]["text"])
+        self.assertEqual([(m["from"], m["to"]) for m in messages],
+                         [("claude", "codex"), ("codex", "claude"), ("bridge", "user"), ("claude", "user")], messages)
+        self.assertIn("The server", messages[2]["text"])
+
+    def test_a_handover_is_passed_on_once(self):
+        got, live, messages = self.relay_while_waiting(None)
+        self.assertEqual(len(got), 1)
+        self.assertEqual([(m["from"], m["to"]) for m in messages], [("claude", "codex"), ("codex", "user")], messages)
+
     def test_what_ends_the_work(self):
         for text, ends in (("a\n[DONE]", True), ("a [ANSWER]\n", True), ("a\n[ASK USER] Which?", True),
                            ("a\n[KEEP RUNNING]\n[WAITING]", True), ("I'll report the result.", False), ("a\n[WAITING]", False)):
