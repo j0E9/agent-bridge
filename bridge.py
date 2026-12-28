@@ -196,6 +196,21 @@ PULL_RULE = (
     "{me} with Agent Bridge'. Each branch is opened by the one who made it, once: if it has an open pull request, just "
     "push. If the sandbox blocks a step, ask for permission to run it. Give the user the link, or say why there is none. "
     "Never merge unless the user asked for it.")
+# "It works" is not "it is good": a team once delivered a page of bare forms as a premium app after 19 minutes.
+QUALITY_RULE = (
+    " When you build something people look at and use, such as an app, website or game, make it as good as the best known "
+    "products of its kind; that it works is only the start. For a new one or a redesign: "
+    "first look at two or three leading products and note what makes them good. Then write a short design plan in the "
+    "project: who uses it, every screen and what is on it, the steps of each main task, colours, type, spacing, icons and "
+    "movement. Build and polish the most important screen first; the others follow its style. "
+    "Build what was asked for: a phone app is a real app with native or cross-platform app tools, not a website in a shell, "
+    "unless the user agreed to that. "
+    "Nothing may feel like a demo: no bare forms, no typing what can be picked, no invented numbers shown as real, no visible "
+    "test buttons or technical words, and good empty, loading and error states. "
+    "Run it on a real screen or emulator of the right size, take pictures of the main screens, look at them critically and "
+    "improve them until you would pay for it. Save the final pictures in the project and name them in your report, so that "
+    "the user sees them. Say plainly what is still simulated or missing. For a small change, or if the user "
+    "wants a quick draft, only keep to the existing style.")
 # Added when files may be made. {painter} says who can create pictures from a description.
 MADE_RULE = (
     " If the user asks for a picture, video, PDF, document or other file, make the real file and save it in the project "
@@ -274,6 +289,10 @@ GO_ON = ("The idea search is finished. The report is in {report}. Now go on with
          "want to choose, ask them. The request was:\n\n{text}")
 ONLY_YOU = "The user asked only you: do this yourself, without waiting for or handing work to the others."
 LIVE_TEAM = "(The user wrote this to the whole team. If it concerns a teammate's part, send that teammate a note.)"
+# The one who checks a finished app is its first strict customer.
+STRICT = ("If it has screens, also use it on a real screen or emulator as a strict paying customer who knows the best apps of "
+          "this kind: go through every screen, and send back whatever looks cheap, unfinished, confusing or like a demo, with "
+          "the exact change you want. Working buttons are not enough. ")
 CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: read the file, open the important sources and "
                     "look for mistakes, gaps and weak arguments. If it holds, reply with the final summary for the user: the "
                     "answer or idea, the main reasons, what is uncertain, and the file's path. End with {done}. "
@@ -281,10 +300,10 @@ CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: rea
                     "If not, fix it or say exactly what is missing.")
 CONFIRM_AUTO = ("{who} says the work is finished. Check it yourself: for software look at the changes and run the tests, for "
                 "research open the important sources and look for mistakes. Missing evidence makes an idea unverified, not bad. "
-                "Go through the user's request point by point: is anything missing? If you agree, reply with the final summary "
+                + STRICT + "Go through the user's request point by point: is anything missing? If you agree, reply with the final summary "
                 "for the user, in the format above, with the paths of the files and the links of pull requests. End with {done}. "
                 "If not, fix it or say exactly what is missing.")
-CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). "
+CONFIRM_DONE = ("{who} says the work is finished. Check it yourself (look at the changes and run the tests). " + STRICT +
                 "Go through the user's request point by point: is anything missing? "
                 "If you agree, reply with the final summary for the user, in the format above: everything the team built, "
                 "how to use it, and the links of the pull requests. If the "
@@ -1374,7 +1393,7 @@ class Lane:
 
     def rules(self, mode, others=None):
         others = self.others() if others is None else others
-        pull = PULL_RULE if mode in ("build", "auto") else ""
+        pull = QUALITY_RULE + PULL_RULE if mode in ("build", "auto") else ""
         if mode in MAKES:
             painters = [AGENTS[a] for a in others if spec_of(a)["kind"] == "codex"]
             pull += MADE_RULE.replace("{painter}", (

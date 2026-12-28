@@ -501,6 +501,16 @@ class Team(Base):
         self.assertEqual((p["sessions"][a], p["sessions"]["claude"]), ("s1", "s2"))
 
 
+class Quality(Base):
+    def test_apps_must_be_good_and_not_only_work(self):
+        for ids in (["claude"], ["claude", "codex"]):
+            lane = self.project(*ids).lane("claude")
+            for mode, has in (("build", True), ("auto", True), ("research", False), ("discuss", False)):
+                self.assertEqual("not a website in a shell" in lane.rules(mode), has, (ids, mode))
+        for check in (b.CONFIRM_DONE, b.CONFIRM_AUTO):
+            self.assertIn("strict paying customer", check.format(who="Ann", done=b.DONE_MARK))
+
+
 class LongJobs(Base):
     """Events as Claude Code 2.1.353 sends them."""
 
