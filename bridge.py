@@ -199,7 +199,12 @@ PULL_RULE = (
 MADE_RULE = (
     " If the user asks for a picture, video, PDF, document or other file, make the real file and save it in the project "
     "folder (copy it there if a tool puts it elsewhere). Look at the result before you say it is ready, and give its file "
-    "name in your reply: Agent Bridge shows it to the user in the chat, with buttons to open and save it.{painter}")
+    "name in your reply: Agent Bridge shows it to the user in the chat, with buttons to open and save it.{painter}"
+    " If you work on an Android app and there is something new to try, build an APK that can be installed: a debug build is "
+    "fine, always signed with the same key so that it installs over the last one. Leave it in the project folder and give its "
+    "file name in your reply: Agent Bridge on the user's phone then shows an Install button under it. Tell the user to press "
+    "that, not to copy the file or use a cable. "
+    "If the Android build tools are missing, install them.")
 REPLY_RULE = (
     "Write your reply for the user, who may not be a programmer: plain words, short sentences, about 250 words at "
     "most. Start with one sentence saying what works now or what you found. Then use only the headings that apply: "

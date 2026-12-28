@@ -5,6 +5,7 @@ import os
 import threading
 import time
 import unittest
+import zipfile
 
 import test_attach as a  # its web server and picture
 
@@ -51,6 +52,47 @@ class Made(a.t.Base):
         self.agents(lambda agent, system: str(self.write("art/bike.png", PNG + b"2")))
         self.say(w, "claude", "make it blue")
         self.assertEqual([f["name"] for f in self.wait(w)["messages"][-1]["made"]], ["bike.png"])
+
+    def apk(self, name, signed=True):
+        """A file like an Android app. The signature block sits between the files and their list."""
+        path = self.write(name)
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("AndroidManifest.xml", name.split("/")[-1])
+            if signed:
+                z.fp.seek(z.start_dir)
+                z.fp.write(b"APK Sig Block 42")
+                z.start_dir = z.fp.tell()
+        return path
+
+    def test_android_apps(self):
+        def work(agent, system):
+            self.assertIn("Install button", system)
+            self.write("app/src/main/res/icon.png")
+            self.apk("build/aligned.apk", signed=False)
+            for name in ("build/app/outputs/flutter-apk/app-debug.apk", "build/app/outputs/apk/debug/app-debug.apk",
+                         "build/app/intermediates/apk/app-debug.apk",
+                         "app/build/outputs/apk/shop-debug-androidTest.apk"):
+                self.apk(name)
+            return "The app is ready."
+        self.agents(work)
+        w = self.project("claude")
+        self.say(w, "claude", "build it")
+        got = self.wait(w)["messages"][-1]["made"]
+        self.assertEqual([(f["name"], f["kind"]) for f in got], [("app-debug.apk", "app"), ("icon.png", "image")])
+        n = len(b.read_project(w.pid)["messages"])
+        status, headers, body = self.ask("GET", f"{w.pid}/made/{n}/0/app-debug.apk?save&install")
+        self.assertEqual((status, body[:2], headers["Content-Type"]), (200, b"PK", "application/vnd.android.package-archive"))
+        self.assertIn("attachment", headers["Content-Disposition"])
+
+    def test_an_app_built_earlier_is_shown_when_it_is_named(self):
+        for path in (self.apk("shop.apk"), self.apk("other.apk"), self.write("report.pdf")):
+            os.utime(path, (1, 1))
+        time.sleep(1.2)
+        self.apk("steps/base.apk")
+        self.agents(lambda agent, system: str(self.apk("steps/base.apk")) and "Here is shop.apk. The text is in report.pdf.")
+        w = self.project("claude")
+        self.say(w, "claude", "give me the app")
+        self.assertEqual([f["name"] for f in self.wait(w)["messages"][-1]["made"]], ["shop.apk"])
 
     def test_the_final_answer_shows_what_a_teammate_made(self):
         def work(agent, system):

@@ -156,6 +156,15 @@ The Android app shows the same chat on your phone: read what the AIs are doing, 
 - **Security:** phone access is off until you turn it on. The connection is encrypted, each code works once and for 10 minutes, and the phone only accepts the computer it was paired with. A connected phone can have the AIs change files and run commands, so treat it like a key: if you lose it, click **Remove** next to it on the computer.
 - **From source:** run `pip install cryptography segno` first.
 
+### Build an Android app and install it from the chat
+
+Ask the team for the app, for example `Build a shopping list app for my phone and give me the APK.` The computer builds it, and the reply shows the app with two buttons:
+
+- **Install** fetches the app and opens Android's own install screen. The first time, Android asks you to allow installing from Agent Bridge. Google Play Protect may also offer to scan the app, because it is new to Google: choose **Scan app**, or **More details** to install it without a scan. This also works away from home.
+- **Save** keeps the APK as a file, for example to share it.
+
+This needs no cable. To update, ask for a change and press **Install** on the new reply. If Android says that the app conflicts with the one you have, that one was signed with another key: remove it first, which also deletes its data. The computer needs the Android build tools; the team installs them if they are missing.
+
 ### Use the phone from anywhere
 
 Your phone can't call your computer directly from another network. So both call a small **relay** that runs in your own Cloudflare account. The free plan is enough for normal use.

@@ -690,6 +690,7 @@ const sentFiles = m => !m.files ? "" : `<div class="files">` + m.files.map(f => 
 
 // Files the AIs made. They stay in the project's folder; this shows them from there.
 const savesFiles = !onPhone || !/; wv\)/.test(navigator.userAgent) || /AgentBridge\/([2-9]|\d\d)/.test(navigator.userAgent);
+const installs = onPhone && /AgentBridge\//.test(navigator.userAgent); // the phone app; other browsers only save
 const madeUrl = (m, i) => `/api/projects/${current}/made/${m.n}/${i}/${encodeURIComponent(m.made[i].name)}`;
 const madeFiles = m => !m.made ? "" : `<div class="made">` + m.made.map((f, i) => {
   const src = `${madeUrl(m, i)}?v=${Math.round(f.time * 1000)}`, name = esc(f.name);
@@ -697,7 +698,8 @@ const madeFiles = m => !m.made ? "" : `<div class="made">` + m.made.map((f, i) =
     : f.kind === "video" ? `<video controls playsinline preload="metadata" src="${src}"></video>`
     : f.kind === "audio" ? `<audio controls preload="metadata" src="${src}"></audio>` : "";
   return `<figure data-i="${i}"${show ? "" : ` class="doc"`}>${show}<figcaption><span title="${esc(f.path)}">${name}</span><small>${kb(f.size)}</small>` +
-    (onPhone ? "" : `<button type="button" class="open">Open</button>`) + `<button type="button" class="save">Save</button></figcaption></figure>`;
+    (f.kind === "app" ? (installs ? `<button type="button" class="install">Install</button>` : "")
+      : onPhone ? "" : `<button type="button" class="open">Open</button>`) + `<button type="button" class="save">Save</button></figcaption></figure>`;
 }).join("") + `</div>` + (m.made_more ? `<div class="cli">and ${m.made_more} more in the project folder</div>` : "");
 function wireMade(d, m) {
   d.querySelectorAll(".made figure").forEach(box => {
@@ -709,16 +711,19 @@ function wireMade(d, m) {
     };
     const open = box.querySelector(".open"), project = current;
     if (open) open.onclick = () => api(`/api/projects/${project}/open`, {n: m.n, i}).catch(e => alert(e.message));
-    box.querySelector(".save").onclick = async () => {
-      if (!savesFiles) return alert("Update the Agent Bridge app on this phone to save files.");
-      const url = madeUrl(m, i) + "?save";
+    const get = async how => {
+      const url = madeUrl(m, i) + how;
       // Ask for one byte first: a file that is gone would otherwise be "saved" as an error text.
       const there = await fetch(url, {headers: {Range: "bytes=0-0"}}).then(r => r.ok, () => false);
-      if (!there) return alert("Couldn't save the file. It may have been moved or deleted.");
+      if (!there) return alert("Couldn't get the file. It may have been moved or deleted.");
       const a = document.createElement("a");
       a.href = url; a.download = m.made[i].name;
       document.body.append(a); a.click(); a.remove();
     };
+    box.querySelector(".save").onclick = () => savesFiles ? get("?save") : alert("Update the Agent Bridge app on this phone to save files.");
+    const install = box.querySelector(".install");
+    if (install) install.onclick = () => /AgentBridge\/([3-9]|\d\d)/.test(navigator.userAgent) ? get("?save&install")
+      : alert("Update the Agent Bridge app on this phone to install apps from here.");
   });
 }
 
