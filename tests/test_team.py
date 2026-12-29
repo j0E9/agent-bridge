@@ -682,6 +682,23 @@ class Settings(Base):
         self.assertNotIn(a, b.AGENTS)
         self.assertEqual(b.name_of(a), "M")
 
+    def test_a_server_left_running_does_not_hide_the_end(self):
+        """Codex ends, but the server it started still holds its output open."""
+        code = ("import subprocess, sys\n"
+                "p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(25)'])\n"
+                "print('{\"pid\": %d}' % p.pid)\n"
+                "print('{\"last\": 1}')\n"
+                "print('a warning', file=sys.stderr)\n")
+        seen, start = [], time.time()
+        try:
+            status, out, err = b.run_cli([sys.executable, "-c", code], "", tempfile.gettempdir(), {}, seen.append)
+            self.assertLess(time.time() - start, 15)
+            self.assertEqual((status, seen[-1], err.strip()), (0, {"last": 1}, "a warning"))
+            self.assertIn('"last"', out)
+        finally:
+            if seen:
+                os.kill(seen[0]["pid"], signal.SIGTERM)
+
     def test_refuses_bad_input(self):
         add("Taken")
         for bad in ({"name": "taken"}, {"name": "Claude"}, {"name": "<b>"}, {"name": ""}, {"url": "http://example.com/v1"},
