@@ -354,6 +354,25 @@ class Team(Base):
         self.say(w, x, "go", relay=True, mode="discuss")
         self.assertEqual([m["to"] for m in self.wait(w)["messages"]], [x, z, "user"])
 
+    def test_a_request_to_a_teammate_counts_more_than_the_closing_mark(self):
+        """"[TO BOB] your view?" with [ANSWER] below it was shown to the user, and Bob never got it."""
+        x, y = add("Ann"), add("Bob")
+        for mode, mark in (("auto", "[ANSWER]"), ("discuss", "[DONE]")):
+            w = self.project(x, y)
+            del SEEN[:]
+            ANSWERS[:] = [{"content": f"[TO BOB] What is your view?\n\nMy take: yes.\n{mark}"},
+                          {"content": "[TO ANN] I agree.\nBoth of us say yes. [DONE]"}]
+            self.say(w, x, "discuss my idea", relay=True, mode=mode)
+            ms = self.wait(w)["messages"]
+            self.assertEqual([(m["from"], m["to"]) for m in ms], [("user", x), (x, y), (y, "user")], mode)
+            self.assertEqual(ms[1]["text"], "[TO BOB] What is your view?\n\nMy take: yes.")
+            self.assertEqual([m["n"] for m in ms if m.get("final")], [ms[-1]["n"]])
+            self.assertIn("one complete answer", SEEN[1][2]["messages"][-1]["content"])
+        w = self.project(x, y)  # a plain answer still goes to the user at once
+        ANSWERS[:] = [{"content": "It is 4. [ANSWER]"}]
+        self.say(w, x, "2 + 2?", relay=True, mode="auto")
+        self.assertEqual([m["to"] for m in self.wait(w)["messages"]], [x, "user"])
+
     def test_a_local_models_question_goes_to_a_teammate(self):
         x, y = add("Ann", "ollama"), add("Bob")
         w = self.project(x, y)
