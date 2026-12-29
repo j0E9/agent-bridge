@@ -655,6 +655,37 @@ def leave_running(proc):
         proc.kill()
 
 
+def output_of(proc):
+    """The output lines of a CLI until it ends. A server that it left running can hold the output open
+    long after the CLI itself has ended, so its end is not the only sign."""
+    lines, ended = queue.Queue(), None
+
+    def read():
+        try:
+            for line in proc.stdout:
+                lines.put(line)
+        except (OSError, ValueError):
+            pass
+        lines.put(None)
+
+    threading.Thread(target=read, daemon=True).start()
+    while True:
+        try:
+            line = lines.get(timeout=1)
+        except queue.Empty:
+            if ended:  # it has ended, and all it said has been read
+                return
+            line = ""
+        if line is None:
+            return
+        if line:
+            yield line
+        if ended is None and proc.poll() is not None:
+            ended = time.monotonic()
+        if ended and time.monotonic() - ended > 10:  # what still comes is from the server
+            return
+
+
 def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False, env=None):
     """Run a CLI, feeding the prompt on stdin. Each JSON line of output is passed to
     on_event as it arrives, so the user sees what the agent is doing.
@@ -716,13 +747,13 @@ def run_cli(cmd, prompt, cwd, proc_holder, on_event=None, keep_open=False, env=N
             if finished.wait(left):
                 return
 
-    err_thread = threading.Thread(target=lambda: err_parts.append(proc.stderr.read()), daemon=True)
+    err_thread = threading.Thread(target=lambda: err_parts.extend(iter(proc.stderr.readline, "")), daemon=True)
     err_thread.start()
     threading.Thread(target=feed, daemon=True).start()
     threading.Thread(target=watch, daemon=True).start()
     lines = []
     try:
-        for line in proc.stdout:
+        for line in output_of(proc):
             last_output = time.monotonic()
             lines.append(line)
             if on_event:
