@@ -182,6 +182,8 @@ MODE_RULES["auto"] = (
     "of these in the order that makes sense. Change over whenever the work needs it, for example research first, then build "
     "on what you found, then look up what is still open. Don't ask the user which. "
     "If the user only asks a question or wants an opinion, answer it, change no files, and end with the line " + ANSWER_MARK + ". "
+    "But if they want the team to discuss something or give its ideas, get {other}'s own view first. " + ANSWER_MARK + " and "
+    "{done} mean that you need nothing more from {other}, so never write them in a reply that asks {other} for something. "
     "Write or change software only if the user asks for something to be made, changed or fixed; if they only want an idea or "
     "facts, stop there and offer building as the next step. End with the line {done} only when every part is complete.\n"
     "For the parts where you build: " + MODE_RULES["build"].split("] ", 1)[1] + "\n"
@@ -293,6 +295,10 @@ LIVE_TEAM = "(The user wrote this to the whole team. If it concerns a teammate's
 STRICT = ("If it has screens, also use it on a real screen or emulator as a strict paying customer who knows the best apps of "
           "this kind: go through every screen, and send back whatever looks cheap, unfinished, confusing or like a demo, with "
           "the exact change you want. Working buttons are not enough. ")
+# A reply that asks a teammate for something, but is marked as finished.
+JOIN_IN = ("(From Agent Bridge: {who} asks you for this before the user gets the answer. The user hasn't seen {who}'s part as "
+           "the answer yet. Do what is asked, and give your own view, also where you disagree. Then write one complete answer for "
+           "the user that joins the best of both, and end with {done}.)")
 CONFIRM_RESEARCH = ("{who} says the research is finished. Check it yourself: read the file, open the important sources and "
                     "look for mistakes, gaps and weak arguments. If it holds, reply with the final summary for the user: the "
                     "answer or idea, the main reasons, what is uncertain, and the file's path. End with {done}. "
@@ -1594,10 +1600,15 @@ class Lane:
             return
         # In Build and Research mode one agent's [DONE] is checked by another before the relay stops.
         confirm = relay and done and not quick and job["mode"] in MAKES and not job.get("confirming")
-        wants_relay = relay and (not done or confirm)
+        named = [others[names.index(n)] for n in dict.fromkeys(n for n, _ in split_notes(reply, names))]
+        # It still asks a teammate for something: that counts more than its closing mark. Only once, so that it ends.
+        join = relay and done and not confirm and bool(named) and not job.get("confirming")
+        wants_relay = relay and (not done or confirm or join)
         if wants_relay and self.worker.take_hop():
-            text = reply
-            to = [others[names.index(n)] for n in dict.fromkeys(n for n, _ in split_notes(reply, names))] or others[:1]
+            to = named or others[:1]
+            if join:
+                reply = reply.rstrip().removesuffix(DONE_MARK).rstrip()
+            text = reply + ("\n\n" + JOIN_IN.format(who=AGENTS[agent], done=DONE_MARK) if join else "")
             if confirm:
                 # The best placed teammate checks: one that can run the tests, else one that can see the files.
                 to = [max(others, key=lambda a: list(ACCESS.values()).index(abilities(a)))]
@@ -1606,7 +1617,8 @@ class Lane:
             if facts:
                 text += "\n\n" + facts
             to = to[:1] + [a for a in to[1:] if self.worker.take_hop()]
-            self.pass_on(job, to if len(to) > 1 else to[0], text, shown=reply or "(empty reply)", confirming=confirm, changed=changed)
+            self.pass_on(job, to if len(to) > 1 else to[0], text, shown=reply or "(empty reply)",
+                         confirming=confirm or join and len(to) == 1, changed=changed)
             return
         shown, answer = job.get("shown") or (None, None)
         if not reply or shown != reply:  # else the user has it already
