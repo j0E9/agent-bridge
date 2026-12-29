@@ -12,7 +12,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.ProtocolException;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
@@ -28,6 +27,8 @@ import java.util.concurrent.CompletionService;
 import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -117,11 +118,79 @@ final class Computer {
 
     /** Copies a file of the paired computer to out. */
     void download(String address, String path, OutputStream out) throws IOException {
-        Reply r;
-        try { r = request(address, path, null, fingerprint(), token(), out); }
-        catch (ProtocolException e) { throw new IOException("The connection was lost. Try again."); } // it ended too early
-        if (r.status == 404) throw new IOException("The file is no longer on the computer.");
-        if (r.status != 200) throw new IOException("Error " + r.status);
+        Download d = new Download(out);
+        for (int failed = 0; d.total < 0 || d.done < d.total; ) {
+            long before = d.done, began = System.nanoTime();
+            try {
+                Reply r = request(address, path, null, fingerprint(), token(), d);
+                if (r.status == 404) throw new Stop("The file is no longer on the computer.");
+                if (r.status == 401) throw new Stop("This phone was removed on the computer. Connect it again.");
+                if (r.status != 200 && r.status != 206) throw new Stop("Error " + r.status);
+                failed = 0;
+                if (System.nanoTime() - began < 4_000_000_000L) d.piece = Math.min(d.piece * 2, 8 << 20);
+            } catch (Stop e) {
+                throw e;
+            } catch (IOException e) { // on a phone the connection often breaks for a moment: go on from there
+                if (d.done > before) failed = 0;
+                if (++failed > 6) throw new IOException("The connection keeps breaking. Try again when it is better.", e);
+                d.piece = Download.PIECE;
+                d.pause(Math.min(500 << failed, 15000));
+                try { address = find(); } // the phone may have changed networks
+                catch (NotPaired gone) { throw gone; }
+                catch (IOException ignored) { }
+            }
+        }
+    }
+
+    /** Trying again doesn't help. */
+    private static final class Stop extends IOException {
+        Stop(String message) { super(message); }
+    }
+
+    /** A file on its way. It comes in pieces, so that a broken connection costs little. */
+    private static final class Download {
+        static final int PIECE = 1 << 20;
+        private static final Pattern RANGE = Pattern.compile("bytes (\\d+)-\\d+/(\\d+)");
+        private final OutputStream out;
+        long done, total = -1;
+        int piece = PIECE;
+        private String version;
+
+        Download(OutputStream out) { this.out = out; }
+
+        String range() { return "bytes=" + done + "-" + (done + piece - 1); }
+
+        void take(HttpsURLConnection c, int status) throws IOException {
+            String is = c.getHeaderField("ETag");
+            long size = c.getContentLengthLong();
+            if (status == 206) {
+                Matcher m = RANGE.matcher(String.valueOf(c.getHeaderField("Content-Range")));
+                if (!m.matches() || Long.parseLong(m.group(1)) != done) throw new Stop("The computer sent the wrong part of the file.");
+                size = Long.parseLong(m.group(2));
+            }
+            if (done > 0 && (status != 206 || size != total || is != null && !is.equals(version)))
+                throw new Stop("The file changed on the computer. Try again.");
+            total = size;
+            version = is;
+            InputStream in = c.getInputStream();
+            byte[] part = new byte[65536];
+            for (int n; (n = in.read(part)) > 0; ) write(part, n);
+            if (total < 0) total = done;
+        }
+
+        private void write(byte[] data, int n) throws Stop {
+            try { out.write(data, 0, n); }
+            catch (IOException e) { throw new Stop(e.getMessage() == null ? "The file can't be saved." : e.getMessage()); }
+            done += n;
+        }
+
+        /** Waits, but not after the user has cancelled: then writing fails. */
+        void pause(int ms) throws IOException {
+            for (long end = System.nanoTime() + ms * 1_000_000L; System.nanoTime() < end; ) {
+                write(new byte[0], 0);
+                try { Thread.sleep(200); } catch (InterruptedException e) { throw new Stop("Stopped."); }
+            }
+        }
     }
 
     /** address: where to connect. entry: how it's written in the list of addresses. */
@@ -178,8 +247,8 @@ final class Computer {
         return request(address, path, json, pin, token, null);
     }
 
-    /** into: where a good answer goes instead of reply.body; it can be large. */
-    private static Reply request(String address, String path, String json, String pin, String token, OutputStream into)
+    /** into: gets a good answer instead of reply.body; it can be large. */
+    private static Reply request(String address, String path, String json, String pin, String token, Download into)
             throws IOException {
         Reply reply = new Reply();
         X509TrustManager trust = new X509TrustManager() {
@@ -207,6 +276,7 @@ final class Computer {
         c.setInstanceFollowRedirects(false);
         c.setRequestProperty("Connection", "close");
         if (token != null) c.setRequestProperty("Cookie", COOKIE + "=" + token);
+        if (into != null) c.setRequestProperty("Range", into.range());
         try {
             if (json != null) {
                 c.setDoOutput(true);
@@ -214,12 +284,11 @@ final class Computer {
                 c.getOutputStream().write(json.getBytes(StandardCharsets.UTF_8));
             }
             reply.status = c.getResponseCode();
-            InputStream in = reply.status < 400 ? c.getInputStream() : c.getErrorStream();
-            if (into != null && reply.status == 200) {
-                byte[] piece = new byte[65536];
-                for (int n; (n = in.read(piece)) > 0; ) into.write(piece, 0, n);
+            if (into != null && (reply.status == 200 || reply.status == 206)) {
+                into.take(c, reply.status);
                 return reply;
             }
+            InputStream in = reply.status < 400 ? c.getInputStream() : c.getErrorStream();
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] part = new byte[4096];
             for (int n; in != null && out.size() < 100_000 && (n = in.read(part)) > 0; ) out.write(part, 0, n);

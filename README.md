@@ -160,7 +160,7 @@ The Android app shows the same chat on your phone: read what the AIs are doing, 
 
 Ask the team for the app, for example `Build a shopping list app for my phone and give me the APK.` The computer builds it, and the reply shows the app with two buttons:
 
-- **Install** fetches the app and opens Android's own install screen. The first time, Android asks you to allow installing from Agent Bridge. Google Play Protect may also offer to scan the app, because it is new to Google: choose **Scan app**, or **More details** to install it without a scan. This also works away from home.
+- **Install** fetches the app and opens Android's own install screen. The first time, Android asks you to allow installing from Agent Bridge. Google Play Protect may also offer to scan the app, because it is new to Google: choose **Scan app**, or **More details** to install it without a scan. This also works away from home. If the connection breaks for a moment, the download goes on where it stopped (needs version 1.21.2 or newer of the phone app).
 - **Save** keeps the APK as a file, for example to share it.
 
 This needs no cable. To update, ask for a change and press **Install** on the new reply. If Android says that the app conflicts with the one you have, that one was signed with another key: remove it first, which also deletes its data. The computer needs the Android build tools; the team installs them if they are missing.

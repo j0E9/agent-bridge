@@ -2172,7 +2172,8 @@ class Handler(BaseHTTPRequestHandler):
         if not f:
             return self.send_json({"error": "not found"}, 404)
         with f:
-            size, kind = os.fstat(f.fileno()).st_size, made.content_type(path.name)
+            info, kind = os.fstat(f.fileno()), made.content_type(path.name)
+            size = info.st_size
             save = "save" in parse_qs(urlparse(self.path).query, keep_blank_values=True)
             part = made.byte_range(self.headers.get("Range"), size)
             self.send_response(416 if part is False else 206 if part else 200)
@@ -2181,6 +2182,7 @@ class Handler(BaseHTTPRequestHandler):
             if part is not None:
                 self.send_header("Content-Range", f"bytes {first}-{last}/{size}" if part else f"bytes */{size}")
             self.send_header("Accept-Ranges", "bytes")
+            self.send_header("ETag", f'"{info.st_mtime_ns:x}-{size:x}"')  # so the parts of a download fit together
             self.send_header("Content-Type", kind)
             self.send_header("Content-Length", str(left))
             self.send_header("X-Content-Type-Options", "nosniff")

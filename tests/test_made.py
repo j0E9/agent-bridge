@@ -164,6 +164,11 @@ class Made(a.t.Base):
                           ("bytes=1-2,4-5", (200, b"0123456789", None))):
             status, head, data = self.ask("GET", url + "1", Range=ask)
             self.assertEqual((status, data, head.get("Content-Range")), want, ask)
+        # The phone puts a download together from parts, which must be of the same file.
+        tags = [self.ask("GET", url + "1", Range=r)[1]["ETag"] for r in ("bytes=0-4", "bytes=5-9")]
+        self.write("clip.mp4", b"9876543210x")
+        self.assertEqual(tags[0], tags[1])
+        self.assertNotEqual(tags[0], self.ask("GET", url + "1", Range="bytes=5-9")[1]["ETag"])
         for bad in ("3", "4", "5", "9", "-1", "x", "0/a/b"):
             self.assertEqual(self.ask("GET", url + bad)[0], 404, bad)
         self.assertEqual(self.ask("GET", f"{w.pid}/made/0/0")[0], 404)

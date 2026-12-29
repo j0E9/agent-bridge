@@ -251,7 +251,7 @@ def tls_server(base):
                 self.RequestHandlerClass(secure, client_address, self)
                 # Say goodbye and wait for the phone to do the same. Just closing can cut off
                 # the last answer while the phone is still reading it.
-                secure.settimeout(3)
+                secure.settimeout(60)  # through the relay it may still be on its way
                 secure.unwrap()
             except (OSError, ValueError):
                 pass  # the phone lost its connection
