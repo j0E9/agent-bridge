@@ -104,6 +104,25 @@ If an AI asked you a question, a message without a name answers it. The line nex
 
 **Example:** *"@Codex @Claude Codex proposes a new start page, Claude reviews it."* Codex replies, the app passes the reply to Claude, and Claude's answer goes back to Codex.
 
+### Skills
+
+A skill is a short guide that tells the AIs how to do one kind of work well. They see the list with every message and read a guide only when their work needs it, so skills cost few tokens. Open **Skills** at the left to read them, turn them on or off, or add your own.
+
+| Skill | What it is for |
+|---|---|
+| `save-tokens` | Doing the same work with fewer tokens. It goes along with every message |
+| `plan-big-work` | Cutting large or unclear requests into steps that can be checked |
+| `design-screens` | Apps, websites and logos that look well made |
+| `android-app` | APKs that install, update and work on a real phone |
+| `fix-bugs` | Finding the real cause before changing code |
+| `test-for-real` | Trying the finished thing the way people use it |
+| `review-code` | Checking changes before they are finished or merged |
+| `keep-data-safe` | Logins, personal data, identity papers, payments and keys |
+
+- **To ask for one,** write `/` and its name in your message, for example *"/fix-bugs the app closes when I press Book"*.
+- **Your own:** press **Add your own**, give it a name, say when to use it and what to do. You can also paste a `SKILL.md` file made for Claude; files that belong to it are not taken along. Only paste skills you trust: the AIs do what they say. Yours are kept in `~/.agent-bridge/skills/own`.
+- Local models get a skill only when you name it. The idea search doesn't use skills.
+
 ### Find ideas in steps
 
 Use this mode to look for a startup idea, a problem worth solving or a new product. It needs at least two AIs.

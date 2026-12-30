@@ -642,7 +642,7 @@ def save_history(file, messages):
 
 # ---------------------------------------------------------------- the agent
 
-def ask(spec, key, root, system, message, file, holder, progress, write=False, run=None, timeout=1800, files=None, also=(), closed=()):
+def ask(spec, key, root, system, message, file, holder, progress, write=False, run=None, timeout=1800, files=None, also=(), closed=(), guides=()):
     """Give the model a message and return its reply, after running the tools it asks for.
     file keeps its memory of the conversation; run(command) runs a command, or None if it may not."""
     context = int(spec.get("context") or 0) or SERVICES[spec["service"]]["context"]
@@ -664,6 +664,7 @@ def ask(spec, key, root, system, message, file, holder, progress, write=False, r
 
     holder["steer"] = steer
     box = Tools(root, run, limit=max(2000, min(20000, context * CHARS_PER_TOKEN // 5)), also=also, closed=closed)
+    box.extra.update(Path(g).resolve() for g in guides)  # skills it may read
     messages = load_history(file)
     messages.append(with_files(message, files, box))
     holder["changed"] = box.changed
