@@ -124,6 +124,10 @@
   #aiForm label { display:block; font-size:12px; color:var(--muted); } #aiForm .cli { margin-bottom:8px; }
   dialog { width:min(440px,92vw); border:1px solid var(--line); border-radius:10px; background:var(--panel); color:var(--text); padding:18px; }
   #newWhere { overflow-wrap:anywhere; margin-bottom:8px; }
+  .skill { display:flex; gap:10px; align-items:flex-start; padding:10px 0; border-bottom:1px solid var(--line); } .skill:last-child { border:0; }
+  .skill input { width:18px; height:18px; margin:2px 0 0; flex:none; } .skill div { flex:1; min-width:0; overflow-wrap:anywhere; } .skill b { color:var(--text); } .skill small { display:block; }
+  #skAlwaysRow:not([hidden]) { display:flex; gap:8px; align-items:center; font-size:13px; margin-bottom:8px; } #skAlwaysRow input { width:auto; }
+  #skillsList { max-height:52vh; overflow-y:auto; margin:8px 0; } #skillForm textarea, #skillForm input:not([type=checkbox]) { width:100%; box-sizing:border-box; }
   dialog::backdrop { background:rgba(0,0,0,.5); } dialog h3 { margin:0 0 10px; }
   .team label { display:flex; gap:8px; align-items:center; padding:7px 0; } .team input { width:auto; }
   .team small { color:var(--muted); } .team b { color:var(--who); } dialog label.cli { display:block; margin-bottom:8px; }
@@ -202,6 +206,9 @@
   <h2>AIs</h2>
   <div id="aiList"></div>
   <button id="aiAdd" class="pc-only">Add an AI</button>
+  <h2>Skills</h2>
+  <div class="cli" id="skillsNow"></div>
+  <button id="skillsBtn">Skills</button>
   <h2>Speed</h2>
   <form id="settings">
     <label>Claude <div class="pair"><input id="claude_model" placeholder="model (default)"><select id="claude_effort"></select></div></label>
@@ -286,6 +293,23 @@
   <div class="cli"><b class="no" id="fErr"></b></div>
   <div class="row"><button class="primary" type="submit">Save</button><button type="button" id="fCancel">Cancel</button></div>
 </form></dialog>
+<dialog id="skillsBox">
+  <div id="skillsAll">
+    <h3>Skills</h3>
+    <div class="cli">Short guides the AIs follow for certain kinds of work. They pick the right one themselves. To ask for one, write / and its name in your message.</div>
+    <div id="skillsList" class="team"></div>
+    <div class="row"><button type="button" class="primary" id="skillNew">Add your own</button><button type="button" id="skillsClose">Close</button></div>
+  </div>
+  <form id="skillForm" hidden>
+    <h3 id="skillTitle"></h3>
+    <label class="cli">Name <input id="skName" maxlength="40" spellcheck="false" autocomplete="off" placeholder="for example: shop-texts"></label>
+    <label class="cli">When should they use it? <textarea id="skAbout" rows="2" maxlength="500" placeholder="for example: Writing texts for my shop"></textarea></label>
+    <label class="cli">What should they do? <textarea id="skText" rows="9" placeholder="Write it in your own words, or paste a SKILL.md file."></textarea></label>
+    <label id="skAlwaysRow"><input type="checkbox" id="skAlways"> Use it for every message (costs tokens each time)</label>
+    <div class="cli"><b class="no" id="skErr"></b></div>
+    <div class="row"><button class="primary" type="submit" id="skSave">Save</button><button type="button" id="skRemove">Remove</button><button type="button" id="skBack">Back</button></div>
+  </form>
+</dialog>
 <dialog id="teamBox"><form method="dialog">
   <h3>Team for this project</h3>
   <div class="cli">They take turns in this order. Every AI you add gets the project's messages, and can read its files.</div>
@@ -978,8 +1002,14 @@ function drawTags() {
     box.focus(); hint();
   });
 }
-let picks = [], pick = 0;
-function suggest() { // the list that opens after typing @
+let picks = [], pick = 0, sign = "@";
+function suggest() { // the list that opens after typing @, or / for a skill
+  const slash = $("text").value.slice(0, $("text").selectionStart).match(/(?:^|\s)\/([a-z0-9-]{0,40})$/i);
+  sign = slash ? "/" : "@";
+  if (slash) {
+    picks = skills.filter(s => s.name.startsWith(slash[1].toLowerCase()) && s.name !== slash[1].toLowerCase()).map(s => [s.name, s.description, "var(--text)"]);
+    pick = 0; return drawPicks();
+  }
   const box = $("text"), m = box.value.slice(0, box.selectionStart).match(/(?:^|\s)@([\p{L}\p{N}_ .+-]{0,24})$/u);
   const typed = m && m[1].toLowerCase();
   picks = !m || team.length < 2 ? [] : [...team.map(a => [NAMES[a], (ais.find(x => x.id === a) || {}).kind === "llm" ? about(ais.find(x => x.id === a)) : "", color(a)]),
@@ -988,12 +1018,12 @@ function suggest() { // the list that opens after typing @
 }
 function drawPicks() {
   $("names").hidden = !picks.length;
-  $("names").innerHTML = picks.map(([n, what, c], i) => `<div class="${i === pick ? "on" : ""}" style="--who:${c}"><b>@${esc(n)}</b> <small>${esc(what)}</small></div>`).join("");
+  $("names").innerHTML = picks.map(([n, what, c], i) => `<div class="${i === pick ? "on" : ""}" style="--who:${c}"><b>${sign}${esc(n)}</b> <small>${esc(what)}</small></div>`).join("");
   [...$("names").children].forEach((d, i) => d.onmousedown = e => { e.preventDefault(); choose(i); });
 }
 function choose(i) {
-  const box = $("text"), at = box.selectionStart, start = box.value.slice(0, at).lastIndexOf("@");
-  box.setRangeText(`@${picks[i][0]} `, start, at, "end");
+  const box = $("text"), at = box.selectionStart, start = box.value.slice(0, at).lastIndexOf(sign);
+  box.setRangeText(`${sign}${picks[i][0]} `, start, at, "end");
   picks = []; drawPicks(); hint();
 }
 $("text").oninput = () => { suggest(); hint(); };
@@ -1252,6 +1282,47 @@ $("newForm").onsubmit = async e => {
   } catch (err) { $("newErr").textContent = err.message; }
   $("newGo").disabled = false;
 };
+// Skills: guides the AIs follow for certain kinds of work.
+let skills = [], skillOpen = null;
+async function loadSkills() {
+  skills = (await api("/api/skills")).skills;
+  $("skillsNow").textContent = `${skills.filter(s => s.on).length} of ${skills.length} are on.`;
+}
+function drawSkills() {
+  $("skillsAll").hidden = false; $("skillForm").hidden = true;
+  $("skillsList").innerHTML = skills.map((s, i) => `<div class="skill"><input type="checkbox" id="sk${i}" ${s.on ? "checked" : ""}><div><label for="sk${i}" style="display:inline;padding:0"><b>${esc(s.name)}</b></label>` +
+    `<small>${esc(s.description)}${s.always ? " Used for every message." : ""}${s.own ? " (yours)" : ""}</small></div><button type="button">${s.own ? "Edit" : "View"}</button></div>`).join("");
+  [...$("skillsList").children].forEach((el, i) => {
+    const s = skills[i], box = el.querySelector("input");
+    box.onchange = async () => {
+      try { await api("/api/skills", {action: box.checked ? "on" : "off", name: s.name}); await loadSkills(); }
+      catch (e) { box.checked = !box.checked; alert(e.message); }
+    };
+    el.querySelector("button").onclick = () => editSkill(s);
+  });
+}
+function editSkill(s) {
+  skillOpen = s; const own = !s || s.own;
+  $("skillsAll").hidden = true; $("skillForm").hidden = false; $("skErr").textContent = "";
+  $("skillTitle").textContent = !s ? "Add your own skill" : own ? "Change your skill" : s.name;
+  $("skName").value = s ? s.name : ""; $("skAbout").value = s ? s.description : ""; $("skText").value = s ? s.text : ""; $("skAlways").checked = !!s && s.always;
+  for (const k of ["skName", "skAbout", "skText"]) $(k).readOnly = !own;
+  $("skSave").hidden = $("skAlwaysRow").hidden = !own; $("skRemove").hidden = !s || !own;
+}
+$("skillsBtn").onclick = async () => { try { await loadSkills(); } catch (e) { return alert(e.message); } drawSkills(); $("skillsBox").showModal(); };
+$("skillsClose").onclick = () => $("skillsBox").close(); $("skillNew").onclick = () => editSkill(null); $("skBack").onclick = drawSkills;
+$("skillForm").onsubmit = async e => {
+  e.preventDefault(); $("skErr").textContent = "";
+  try {
+    await api("/api/skills", {action: "save", old: skillOpen ? skillOpen.name : "", name: $("skName").value, description: $("skAbout").value, text: $("skText").value, always: $("skAlways").checked});
+    await loadSkills(); drawSkills();
+  } catch (err) { $("skErr").textContent = err.message; }
+};
+$("skRemove").onclick = async () => {
+  if (!confirm(`Remove the skill ${skillOpen.name}?`)) return;
+  try { await api("/api/skills", {action: "remove", name: skillOpen.name}); await loadSkills(); drawSkills(); } catch (e) { $("skErr").textContent = e.message; }
+};
+loadSkills().catch(() => {});
 // The project's pull requests, each with who created it.
 $("pullsBtn").onclick = async () => {
   const id = current, box = $("pullsList"), say = text => { box.innerHTML = `<div class="cli">${esc(text)}</div>`; };

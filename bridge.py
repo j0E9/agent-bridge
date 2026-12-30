@@ -39,6 +39,7 @@ import made
 import phone
 import pulls
 import research
+import skills
 
 HOME = Path(os.environ.get("AGENT_BRIDGE_HOME", Path.home() / ".agent-bridge"))
 PROJECTS_DIR = HOME / "projects"
@@ -93,6 +94,8 @@ DEFAULT_CONFIG = {
     "auto_installed": [],
     # The AIs you added in the app, by id. Their keys are kept apart, see keys.py.
     "ais": {},
+    # The skills you turned off, by name. See skills.py.
+    "skills_off": [],
 }
 SETTING_KEYS = ("claude_model", "claude_effort", "codex_model", "codex_effort", "commands")
 COMMANDS = ("auto", "blocked")
@@ -424,6 +427,8 @@ def load_config():
 CONFIG = load_config()
 KEYS = keys.Keys(HOME / "keys.json")
 FILES = attach.Files(HOME / "files")
+SKILLS = skills.Skills(APP_DIR / "skills", HOME / "skills", lambda: CONFIG["skills_off"])
+SKILLS.install()
 
 
 def load_agents():
@@ -1300,7 +1305,8 @@ def ask_llm(project, system, message, proc_holder, progress, agent, mode):
     return llm.ask(spec, KEYS.get(agent, spec["url"]), project["path"], system, message,
                    chat_file(project["id"], agent, sid), proc_holder, progress or (lambda text: None),
                    write=access in ("edit", "full"), run=run, files=proc_holder.get("files"),
-                   timeout=CONFIG["timeout_minutes"] * 60, also=project.get("also_in") or [], closed=[HOME])
+                   timeout=CONFIG["timeout_minutes"] * 60, also=project.get("also_in") or [], closed=[HOME],
+                   guides=[s["path"] for s in SKILLS.all()])
 
 
 def run_agent(agent, project, system, message, proc_holder, progress, mode):
@@ -1424,7 +1430,7 @@ class Lane:
             cur = self.job
             steer = cur and not cur["holder"].get("stopped") and cur["holder"].get("steer")
             if steer:
-                text = f"[From {self.sender(job)}, while you are working]\n{job['text']}{attach.describe(job['files'])}\n\n{LIVE_NOTE}"
+                text = f"[From {self.sender(job)}, while you are working]\n{job['text']}{attach.describe(job['files'])}{self.skills_for(job)}\n\n{LIVE_NOTE}"
                 if job["how"] == "decide":
                     text += "\n" + LIVE_TEAM
                 if job["mode"] != cur["mode"]:
@@ -1544,10 +1550,14 @@ class Lane:
             steer = cur and not cur["holder"].get("stopped") and cur["holder"].get("steer")
             files = FILES.for_ai(self.pid, item["files"])
             job = {**new_job("user", item["text"], item["relay"], item["mode"], files=files), "queued": True}
-            text = f"[From the user, while you are working]\n{item['text']}{attach.describe(files)}\n\n{QUEUED.format(n=item['n'])}"
+            text = f"[From the user, while you are working]\n{item['text']}{attach.describe(files)}{self.skills_for(job)}\n\n{QUEUED.format(n=item['n'])}"
             if item["to"] == "team":
                 text += "\n" + LIVE_TEAM
             return "live" if steer and steer(text, job) else "queued"
+
+    def skills_for(self, job):
+        """What to add if the user names a skill with /name."""
+        return SKILLS.asked(job["text"], spec_of(self.agent).get("service") not in LOCAL) if job["sender"] in ("user", "bridge") else ""
 
     def heir(self, job, limit=False):
         """Who finishes this agent's work when it fails, so the user doesn't have to restart the team. None if nobody can."""
@@ -1625,10 +1635,12 @@ class Lane:
             parts.append(DECIDE.format(mark=mark) + (FIND_RULE if job["mode"] == "auto" and not local else ""))
         if spec_of(agent)["kind"] == "claude":
             parts.append(KEEP_RULE)
+        if not local:  # a small model does better with fewer rules
+            parts.append(SKILLS.rule())
         parts.append(REPLY_RULE.format(other="NAME (the teammate)" if many else name))
         system = where + " ".join(parts)
         if plain:  # it gets its instructions anew each time
-            team_parts = [team_rule] + parts[3:-1] if others else []
+            team_parts = [team_rule] + parts[3:-1] if others else [] if local else parts[-2:-1]
             system = PLAIN_RULES.format(
                 me=AGENTS[agent], project=p["name"], work=PLAIN_WORK[job["mode"]], ask=ASK_MARK,
                 diagram="" if local else PLAIN_DIAGRAM,
@@ -1640,7 +1652,7 @@ class Lane:
                                      path=p["path"], done=DONE_MARK) + "\n" + system
         seen = len(p["messages"])
         missed, older = self.missed(p, job) if others else ("", [])
-        message = f"{missed}[From {self.sender(job)}]\n{job['text']}{attach.describe(job['files'])}"
+        message = f"{missed}[From {self.sender(job)}]\n{job['text']}{attach.describe(job['files'])}{self.skills_for(job)}"
 
         def notes(text):
             """Pass notes in the agent's running commentary to the teammates at once."""
@@ -2308,6 +2320,8 @@ class Handler(BaseHTTPRequestHandler):
                             "efforts": EFFORTS,
                             "projects_folder": str(projects_folder()),
                             "version": VERSION})
+        elif path == "/api/skills":
+            self.send_json({"skills": [{k: v for k, v in s.items() if k != "path"} for s in SKILLS.all()]})
         elif path == "/api/phone":
             self.send_json(PHONE.status())
         elif path == "/api/setup":
@@ -2429,6 +2443,22 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json({"ok": True})
             threading.Thread(target=quit_app, daemon=True).start()
             return
+
+        if parts == ["api", "skills"]:
+            action, name = data.get("action"), str(data.get("name") or "")
+            try:
+                if action == "save":
+                    return self.send_json({"ok": True, "name": SKILLS.save(data)})
+                if action == "remove":
+                    SKILLS.remove(name)
+                elif action not in ("on", "off") or name not in [s["name"] for s in SKILLS.all()]:
+                    return self.send_json({"error": "bad request"}, 400)
+                with CONFIG_LOCK:
+                    left = [x for x in CONFIG["skills_off"] if x != name]
+                    save_config({"skills_off": left + [name] if action == "off" else left})
+                return self.send_json({"ok": True})
+            except (ValueError, OSError) as e:
+                return self.send_json({"error": str(e)}, 400)
 
         if parts == ["api", "settings"]:
             new = {}

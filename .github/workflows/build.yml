@@ -56,7 +56,8 @@ jobs:
           python tests/test_made.py
           python tests/test_clis.py
           python tests/test_folders.py
-          pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." bridge.py
+          python tests/test_skills.py
+          pyinstaller --onefile --name agent-bridge ${{ matrix.extra }} --add-data "ui.html${{ matrix.sep }}." --add-data "VERSION${{ matrix.sep }}." --add-data "skills${{ matrix.sep }}skills" bridge.py
           mv "${{ matrix.built }}" "${{ matrix.asset }}"
       - name: Smoke test
         shell: bash
@@ -66,6 +67,7 @@ jobs:
           # Save the page first: grep -q quits at the first match, and curl then fails writing to the closed pipe.
           curl -fs http://127.0.0.1:8765/ -o page.html
           grep -q "Agent Bridge" page.html
+          curl -fs http://127.0.0.1:8765/api/skills | grep -c save-tokens
           # Phone access must work in the packed app: turn it on and expect the code, then the locked door.
           curl -fs -d '{"action":"connect"}' http://127.0.0.1:8765/api/phone -o phone.json
           grep -q '"qr"' phone.json || { cat phone.json; exit 1; }
