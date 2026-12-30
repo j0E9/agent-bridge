@@ -108,6 +108,35 @@ def codex_account(exe, env=None):
     return str((codex_ask(exe, env, "account/read", {"refreshToken": False}).get("account") or {}).get("email") or "")
 
 
+LIMIT = re.compile(r"\blimits?\b|out of credits|credits?[^\n]{0,20}(depleted|used up)|too many requests", re.I)
+MONTHS = ("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec")
+
+
+def reset_time(text, now=None):
+    """The time in "resets Dec 26, 9:50pm" or "try again at 9:50 PM", in seconds. 0 if there is none."""
+    m = re.search(r"(?:resets|again)(?: at| on)? (?:(" + "|".join(MONTHS) + r")[a-z]* (\d{1,2})(?:st|nd|rd|th)?(?:, (\d{4}))?(?:,| at)* )?"
+                  r"(\d{1,2})(?::(\d\d))? ?([ap])m\b", text, re.I)
+    if not m:
+        return 0
+    now = now or time.time()
+    today = time.localtime(now)
+    hour = int(m[4]) % 12 + (12 if m[6].lower() == "p" else 0)
+    month = MONTHS.index(m[1].lower()) + 1 if m[1] else today.tm_mon
+    year, day = int(m[3] or today.tm_year), int(m[2] or today.tm_mday)
+
+    def at(year, day):
+        return time.mktime((year, month, day, hour, int(m[5] or 0), 0, 0, 0, -1))
+    try:
+        found = at(year, day)
+        if found < now and not m[1]:
+            found = at(year, day + 1)  # mktime knows how long each month is
+        elif found < now - 86400 * 30 and not m[3]:
+            found = at(year + 1, day)
+        return found
+    except (ValueError, OverflowError):
+        return 0
+
+
 def limits(kind, exe, env=None):
     """How much of its limits an account has left: [{"name": "Week", "left": 94, "resets": "Jan 1, 7:30pm"}].
     Both only tell percentages, not tokens. Asking is free. Empty if it doesn't say, for example with an API key."""
@@ -127,7 +156,8 @@ def claude_limits(text):
         if which and which != "all models":
             name += f" ({which})"
         resets = re.search(r"resets ([^(\n]+)", rest)
-        out.append({"name": name, "left": max(0, 100 - int(used)), "resets": resets[1].strip() if resets else ""})
+        out.append({"name": name, "left": max(0, 100 - int(used)), "resets": resets[1].strip() if resets else "",
+                    "at": reset_time(rest)})
     return out
 
 
@@ -141,7 +171,8 @@ def codex_limits(said):
                                                               f"{round(minutes / 1440)} days" if minutes else "Limit")
         t = time.localtime(w["resetsAt"]) if w.get("resetsAt") else None
         out.append({"name": name, "left": max(0, 100 - round(w["usedPercent"])), "resets": t and (
-            time.strftime("%b ", t) + f"{t.tm_mday}, {t.tm_hour % 12 or 12}:{t.tm_min:02}{'pm' if t.tm_hour > 11 else 'am'}") or ""})
+            time.strftime("%b ", t) + f"{t.tm_mday}, {t.tm_hour % 12 or 12}:{t.tm_min:02}{'pm' if t.tm_hour > 11 else 'am'}") or "",
+            "at": w.get("resetsAt") or 0})
     return out
 
 
@@ -354,6 +385,26 @@ class Setup:
                     if name in self.tools and self.tools[name]["account"] == account:  # not of the account before
                         self.tools[name]["limits"] = found
             threading.Thread(target=look, daemon=True).start()
+
+    def used_up(self, name, text):
+        """An AI failed with this text. If a limit is used up: (which one, when it starts again), else None."""
+        if not LIMIT.search(text):
+            return None
+        now = time.time()
+        t = self.status().get(name) or {}
+        exe = shutil.which(t["kind"]) if t.get("signed_in") else None
+        if exe:
+            # What an AI says can mislead: Codex says "out of credits" when the limit for 5 hours is used up.
+            found = limits(t["kind"], exe, self.env(name))
+            if found:
+                self.set(name, limits=found, asked=now)
+            gone = [x for x in found if x["left"] <= 2 and x["at"] > now]
+            gone = [x for x in gone if "(" not in x["name"]] or gone  # one for a single model counts least
+            if gone:
+                last = max(gone, key=lambda x: x["at"])
+                return last["name"], last["at"]
+        at = reset_time(text)
+        return ("", at) if now < at < now + 8 * 86400 else None
 
     def check_all(self):
         for name in list(self.tools):

@@ -436,6 +436,126 @@ class Relay(Team):
         self.relay(["your turn", "ok [DONE]"], ["did it [DONE]"], pid=p["id"])
         self.assertEqual([x["agent"] for x in self.log], ["claude", "codex", "claude"])
 
+    def tired(self, until):
+        """An agent whose limit is used up until then."""
+        def act(holder):
+            raise RuntimeError("Codex: Your workspace is out of credits.")
+        p = mock.patch.object(b.SETUP, "used_up", lambda account, text: ("5 hours", until) if "credits" in text else None)
+        p.start()
+        self.addCleanup(p.stop)
+
+        def clean():
+            b.RESTING.clear()
+            b.KEPT.clear()
+            for x in b.list_projects():
+                b.update_project(x["id"], lambda p: p.pop("resting", None))
+        self.addCleanup(clean)
+        return act
+
+    def test_a_used_up_limit_rests_and_comes_back(self):
+        tired = self.tired(time.time() + 3600)
+        p = self.relay(["Part one, now you.", "I finished it. [DONE]"], [tired], text="Build the shop")
+        said = [m["text"] for m in p["messages"] if m["from"] == "bridge"]
+        self.assertEqual(len(said), 1)
+        self.assertRegex(said[0], r"^Codex is resting until .*\d:\d\d [AP]M\. Its usage limit \(5 hours\) is used up\. Claude takes over")
+        self.assertTrue(p["messages"][-1]["final"])
+        self.assertEqual((list(p["resting"]), p["resting"]["codex"]["waits"]), (["codex"], False))
+        # Nobody waits for it: not in this project, and not in another one.
+        for to in ("team", "all"):
+            self.log.clear()
+            p2 = self.relay(["alone"], [], to=to)
+            self.assertEqual([x["agent"] for x in self.log], ["claude"], to)
+        b.wake_rested()
+        self.assertIn("codex", get(p["id"])["resting"])  # too early
+        b.RESTING["codex"]["until"] = time.time() - 60
+        b.wake_rested()
+        p = get(p["id"])
+        self.assertEqual((p["messages"][-1]["text"], p["resting"]), ("Codex is back.", {}))
+        self.assertEqual(p["messages"][-1]["from"], "bridge")
+        self.assertNotEqual(get(p2["id"])["messages"][-1]["text"], "Codex is back.")  # it wasn't missed there
+
+    def test_the_work_waits_for_a_resting_ai(self):
+        tired = self.tired(time.time() + 3600)
+        p = self.relay([], [tired], to=["codex"], text="Draw the logo")
+        self.assertIn("It goes on by itself then.", p["messages"][-1]["text"])
+        self.assertTrue(p["resting"]["codex"]["waits"])
+        self.assertNotIn("Draw the logo", json.dumps(p["resting"]))
+        # The app is closed and opened again, and the time is over.
+        b.WORKERS.pop(p["id"])
+        b.RESTING.clear()
+        b.KEPT.clear()
+        with mock.patch.object(b.threading, "Thread"):
+            b.watch_resting()
+        self.assertTrue(b.resting("codex"))
+        self.log.clear()
+        self.act["codex"] = lambda *a: "Drawn. [DONE]"
+        b.RESTING["codex"]["until"] = 1
+        b.wake_rested()
+        self.until(lambda: get(p["id"])["messages"][-1]["text"] == "Drawn. [DONE]" and get(p["id"])["status"] == "idle")
+        self.assertEqual(len(self.log), 1)
+        self.assertIn("Draw the logo", self.log[0]["message"])
+        self.assertIn("waited until you could work again", self.log[0]["message"])
+        b.wake_rested()
+        self.assertEqual(len(self.log), 1)
+        # Stop: it doesn't come back to this work.
+        p = self.relay([], [tired], to=["codex"], text="Draw another")
+        post(p["id"], "stop")
+        self.assertFalse(get(p["id"])["resting"]["codex"]["waits"])
+        self.log.clear()
+        b.RESTING["codex"]["until"] = 1
+        b.wake_rested()
+        time.sleep(0.2)
+        self.assertEqual(self.log, [])
+
+    def test_both_rest(self):
+        for first, other in (("codex", "claude"), ("claude", "codex")):  # Claude's limit is used up first, then Codex's
+            times = {first: time.time() + 3600, other: time.time() + 7200}
+            tired = self.tired(0)
+            with mock.patch.object(b.SETUP, "used_up", lambda account, text: ("5 hours", times[account])):
+                p = self.relay([tired], [tired], text="Build the shop")
+            self.assertIn("It goes on by itself then." if first == "codex" else "Claude goes on by itself at", p["messages"][-1]["text"])
+            self.assertEqual({a: r["waits"] for a, r in p["resting"].items()}, {first: True, other: False})
+            self.log.clear()
+            self.act[first] = lambda *a: "Built. [DONE]"
+            b.RESTING[first]["until"] = 1
+            b.wake_rested()
+            self.until(lambda: self.log and get(p["id"])["status"] == "idle")
+            self.assertEqual([x["agent"] for x in self.log], [first])
+            self.assertIn("Build the shop", self.log[0]["message"])
+            self.log.clear()
+            b.RESTING.clear()
+            b.KEPT.clear()
+
+    def test_who_is_back_early_checks_the_result(self):
+        tired = self.tired(time.time() + 3600)
+
+        def claude(holder):
+            b.RESTING["codex"]["until"] = 1  # while Claude finishes the work
+            return "All built."
+        p = self.relay(["Now you.", claude], [tired, "I tested it. [DONE]"])
+        self.assertEqual([x["agent"] for x in self.log], ["claude", "codex", "claude", "codex"])
+        self.assertEqual(p["messages"][-1]["text"], "I tested it. [DONE]")
+        # Asked directly it tries, and if it works again it isn't resting any more.
+        b.RESTING["codex"].update(until=time.time() + 3600, since=time.time())
+        time.sleep(0.05)
+        p = self.relay([], ["Here I am. [DONE]"], to=["codex"])
+        self.assertEqual((p["messages"][-1]["text"], p["resting"]), ("Here I am. [DONE]", {}))
+
+    def test_a_search_goes_on_after_the_rest(self):
+        tired, state = self.tired(time.time() + 3600), {"tired": True}
+
+        def codex(step, work, message, holder, agent):
+            return tired(holder) if state["tired"] else self.good(step, work, message, holder, agent)
+        self.act["codex"] = codex
+        pid = self.project()
+        post(pid, "send", to="team", text="Find an idea", mode="explore")
+        self.until(lambda: self.log and get(pid)["status"] == "idle")
+        self.assertTrue(get(pid)["resting"]["codex"]["waits"])
+        state["tired"] = False
+        b.RESTING["codex"]["until"] = 1
+        b.wake_rested()
+        self.until(lambda: get(pid)["research"]["status"] == "done", 20)
+
     def test_the_team_decides(self):
         pid = self.project()
         p = self.relay(["It is blue.\n[ANSWER]"], [], mode="auto", pid=pid)  # a question: nobody has to check it

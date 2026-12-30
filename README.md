@@ -14,7 +14,7 @@ A small app on your own computer where a **team of AIs** work together, with one
 - If an AI needs a decision only you can make, it ends with `[ASK USER]` and a question. The question is highlighted, the relay waits, and the reply box is pointed at that AI.
 - If the connection is lost, the app tries again after 15 seconds, 1 minute and 3 minutes, and the AI goes on where it was.
 - They go on until the work is finished, without asking you to continue. After many messages (30, or 14 in Research and 6 in Discuss) the app has them check what is still missing. If they still aren't finished after six such rounds, they stop with a report of what works and what is missing. **Max messages** sets a lower limit; **Stop** ends it at once.
-- If an AI can't go on, for example because its usage limit is reached, a teammate takes over its work.
+- If an AI can't go on, for example because its usage limit is reached, a teammate takes over its work. For Claude and Codex the app says until when it rests, for example "Codex is resting until 9:24 PM", and brings it back by itself at that time. If nobody else can go on, the work waits for it, also when you close the app meanwhile; **Don't go on** cancels that. To try it sooner, for example after buying credits, write to it with `@Codex`.
 - Each project keeps a session for each AI, so they all remember the conversation between messages.
 
 It works on Windows, macOS and Linux, and you can use it [from an Android phone](#4-use-it-from-your-phone). The installer brings everything the app needs, and the app installs Claude Code and Codex for you.
