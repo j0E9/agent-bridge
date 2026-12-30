@@ -801,10 +801,19 @@ function markAnswers(p, mayFold) {
     fresh.before(box); box.append(...talk);
   });
   // Say so when the work ended without an answer.
-  const ended = rounds[rounds.length - 1].filter(m => isAI(m.from) || /^Error|stopped\.$|^Hop limit|takes over from/.test(m.text)).pop();
+  const ended = rounds[rounds.length - 1].filter(m => isAI(m.from) || /^Error|stopped\.$|^Hop limit|takes over from|is resting until/.test(m.text)).pop();
   let note = $("unfinished");
   if (note) note.remove();
-  if (idle && !finals.length && ended && (ended.from === "bridge" || ended.to !== "user")) {
+  const rests = Object.entries(p.resting || {}).filter(([, r]) => r.waits);
+  if (idle && rests.length) { // it goes on by itself later
+    note = document.createElement("div");
+    note.id = "unfinished"; note.className = "state";
+    note.innerHTML = `<b>${rests.map(([a, r]) => `${esc(NAMES[a])} goes on by itself at ${at(r.until)}.`).join(" ")}</b> ` +
+      `Its usage limit is used up until then. Keep the computer and Agent Bridge on. <button type="button">Don't go on</button>`;
+    const b = note.querySelector("button");
+    b.onclick = () => { b.disabled = true; api(`/api/projects/${p.id}/stop`, {}).then(refresh, e => { alert(e.message); b.disabled = false; }); };
+    thread.appendChild(note);
+  } else if (idle && !finals.length && ended && (ended.from === "bridge" || ended.to !== "user")) {
     note = document.createElement("div");
     note.id = "unfinished"; note.className = "state";
     note.innerHTML = `<b>No final answer yet.</b> The work stopped before it was finished. <button type="button" class="primary">Go on</button>`;
@@ -851,7 +860,8 @@ async function refresh() {
   drawTeam(p);
   drawSteps(p.research);
   drawQueue(p.queue || [], p.status === "idle");
-  $("status").textContent = p.status === "idle" ? "" : p.status;
+  $("status").textContent = [p.status === "idle" ? "" : p.status,
+    ...Object.entries(p.resting || {}).map(([a, r]) => `${NAMES[a]} is resting until ${at(r.until)}`)].filter(Boolean).join(" · ");
   working = p.working.map(w => ({...w, offset: Date.now() / 1000 - w.now}));
   if (!p.messages.length && !shown) $("thread").innerHTML = `<div class="empty">No messages yet. Send the first one below.</div>`;
   const opening = justOpened;
@@ -990,6 +1000,12 @@ $("text").oninput = () => { suggest(); hint(); };
 $("text").onblur = () => { picks = []; drawPicks(); };
 
 let working = [];
+// When an AI can work again: the time, and the day if it isn't today.
+function at(secs) {
+  const d = new Date(secs * 1000), time = d.toLocaleTimeString([], {hour: "numeric", minute: "2-digit"});
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString([], {month: "short", day: "numeric"})}, ${time}`;
+}
+
 function clock(secs) {
   secs = Math.max(0, Math.round(secs));
   const h = Math.floor(secs / 3600), m = Math.floor(secs / 60) % 60;

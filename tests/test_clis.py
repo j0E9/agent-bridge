@@ -132,6 +132,33 @@ class Clis(unittest.TestCase):
         self.assertIsNone(self.s.status()["claude"]["limits"])
         self.assertEqual((clis.claude_limits("You use an API key"), clis.codex_limits({"rateLimits": {}})), ([], []))
 
+    def test_when_a_limit_starts_again(self):
+        now = time.mktime((2026, 12, 30, 17, 46, 0, 0, 0, -1))
+        for text, want in (("resets 9:50pm (Asia/Kolkata)", (2026, 12, 30, 21, 50)), ("Try again at 9:24 PM.", (2026, 12, 30, 21, 24)),
+                           ("resets 12am", (2026, 12, 31, 0, 0)), ("resets 3am", (2026, 12, 31, 3, 0)),
+                           ("resets Jan 6 at 9:58am", (2027, 1, 6, 9, 58)), ("resets Jan 1, 2027, 7:30pm (X)", (2027, 1, 1, 19, 30)),
+                           ("try again at Jan 6th, 2027 9:58 AM", (2027, 1, 6, 9, 58))):
+            self.assertEqual(time.localtime(clis.reset_time(text, now))[:5], want, text)
+        self.assertEqual(clis.reset_time("limit reached, try again later", now), 0)
+
+        soon, later = time.time() + 3600, time.time() + 90000
+        week = {"name": "Week", "left": 81, "resets": "", "at": later}
+        full = {"name": "5 hours", "left": 1, "resets": "", "at": soon}
+        self.s.set("codex", signed_in=True)
+        said = "Codex: Your workspace is out of credits. Ask your workspace owner to refill in order to continue."
+        with mock.patch.object(clis.shutil, "which", return_value="codex"), mock.patch.object(clis, "limits") as limits:
+            limits.return_value = [full, week]
+            self.assertEqual(self.s.used_up("codex", said), ("5 hours", soon))
+            limits.return_value = [full, {**week, "left": 0}]
+            self.assertEqual(self.s.used_up("codex", said), ("Week", later))
+            limits.return_value = [{**full, "left": 60}, week]  # there really are no credits: nothing to wait for
+            self.assertIsNone(self.s.used_up("codex", said))
+            limits.reset_mock()
+            self.assertIsNone(self.s.used_up("codex", "Timed out: no activity for 30 minutes."))
+            limits.assert_not_called()
+        self.s.set("codex", signed_in=False)
+        self.assertIsNone(self.s.used_up("codex", "rate limit reached"))
+
     def test_sees_who_is_signed_in(self):
         for name in clis.TOOLS:
             fake(name)

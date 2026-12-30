@@ -286,6 +286,8 @@ CLOSING = ("The team has reached its limit of messages, so this is the last turn
            "whether to go on.")
 TAKE_OVER = ("{who} can't go on right now, so its work is yours. Look at what it already did in the project, then finish it. "
              "Don't hand anything to {who}. This is the message it was working on:\n\n{text}")
+RESTED = ("[From Agent Bridge] The message below waited until you could work again, because a usage limit was used up. "
+          "Check what is already done, by you or by others, then go on.\n\n")
 GO_ON = ("The idea search is finished. The report is in {report}. Now go on with the rest of the user's request, the part that "
          "comes after finding ideas. If the user left the choice to you, take the best supported idea and say why; if they "
          "want to choose, ask them. The request was:\n\n{text}")
@@ -1318,6 +1320,85 @@ AGAIN = ("[From Agent Bridge] The connection was lost while you worked on the me
          "Check what is already done, then go on.\n\n")
 
 
+# ---------------------------------------------------------------- used up limits
+
+# An AI whose limit is used up rests: nobody waits for it, and it comes back by itself. A limit belongs to an account.
+RESTING = {}  # {account: {"until": time, "since": time, "who": whose account it was}}
+KEPT = set()  # (project id, agent) to tell when the agent is back. The project's file has the work it left: "resting"
+WAKE_SECONDS = 10
+
+
+def resting(agent):
+    """When this AI can work again, or 0 if it isn't resting."""
+    if agent not in AGENTS or spec_of(agent)["kind"] not in CLIS:
+        return 0
+    r = RESTING.get(account_of(agent))
+    if not r or r["until"] + 30 < time.time():  # a little later, as clocks differ
+        return 0
+    who = (SETUP.tools.get(account_of(agent)) or {}).get("account")
+    return 0 if r["who"] and who and who != r["who"] else r["until"]  # signed in to another account meanwhile
+
+
+def clock_text(at):
+    t, now = time.localtime(at), time.localtime()
+    day = "" if t[:3] == now[:3] else time.strftime("%b ", t) + f"{t.tm_mday}, "
+    return f"{day}{t.tm_hour % 12 or 12}:{t.tm_min:02} {'PM' if t.tm_hour > 11 else 'AM'}"
+
+
+def keep_for(pid, agent, job=None):
+    """Remember that this project's agent rests, and the job it goes on with after that."""
+    left = job and {k: v for k, v in job.items() if k not in ("holder", "shown", "passed", "handed")}
+
+    def fn(p):
+        item = p.setdefault("resting", {}).setdefault(agent, {"until": 0, "jobs": []})
+        item["until"] = resting(agent)
+        if left and not (left.get("step") and any(x.get("step") for x in item["jobs"])):
+            item["jobs"].append(left)
+    update_project(pid, fn)
+    KEPT.add((pid, agent))
+
+
+def drop_kept(pid, agent=None):
+    """The user pressed Stop: what waits for a resting AI doesn't start any more."""
+    def fn(p):
+        for a, item in (p.get("resting") or {}).items():
+            if agent in (None, a):
+                item["jobs"] = []
+    if any(x["jobs"] for x in ((read_project(pid) or {}).get("resting") or {}).values()):
+        update_project(pid, fn)
+
+
+def wake_rested():
+    """Bring back the AIs that can work again."""
+    for pid, agent in list(KEPT):
+        if resting(agent):
+            continue
+        KEPT.discard((pid, agent))
+        found = []
+        update_project(pid, lambda p: found.append((p.get("resting") or {}).pop(agent, None)))
+        if found and found[0] and agent in team_of(read_project(pid) or {}):
+            worker_for(pid).back(agent, found[0]["jobs"])
+
+
+def watch_resting():
+    """Who was resting when the app was closed still is, or comes back now."""
+    for x in list_projects():
+        for agent, item in ((read_project(x["id"]) or {}).get("resting") or {}).items():
+            KEPT.add((x["id"], agent))
+            if agent in AGENTS:
+                old = RESTING.get(account_of(agent)) or {"until": 0}
+                RESTING[account_of(agent)] = {"until": max(old["until"], item["until"]), "since": 0, "who": ""}
+
+    def loop():
+        while True:
+            try:
+                wake_rested()
+            except Exception as e:  # the next look may work
+                print(f"Couldn't bring back a resting AI: {e}")
+            time.sleep(WAKE_SECONDS)
+    threading.Thread(target=loop, daemon=True).start()
+
+
 # ---------------------------------------------------------------- relay worker
 
 class Lane:
@@ -1392,19 +1473,62 @@ class Lane:
                     self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
                 else:
                     kind = spec_of(self.agent)["kind"]
+                    if kind in CLIS and self.rest(job, str(e)):
+                        continue
                     self.worker.out.add(self.agent)
                     help_ = SETUP.refused(account_of(self.agent), str(e)) if kind in CLIS else ""
                     heir = self.heir(job)
                     self.say("user", f"Error: {e}{help_}", "error", sender="bridge")
                     if heir:
                         self.say("user", f"{name_of(heir)} takes over from {name_of(self.agent)}.", "info", sender="bridge")
-                        self.worker.lane(heir).deliver(new_job(
-                            "bridge", TAKE_OVER.format(who=name_of(self.agent), text=job["text"]), True, job["mode"],
-                            confirming=job["confirming"], group=job["group"], files=job["files"]))
+                        self.worker.lane(heir).deliver(self.take_over(job))
             finally:
                 self.worker.end()  # before the page sees that the work is over
                 with self.lock:
                     self.job = None
+
+    def take_over(self, job):
+        """This agent's job, for the teammate that finishes it."""
+        task = job.get("task") or job["text"]
+        return {**new_job("bridge", TAKE_OVER.format(who=name_of(self.agent), text=task), True, job["mode"],
+                          confirming=job["confirming"], group=job["group"], files=job["files"]), "task": task}
+
+    def rest(self, job, error):
+        """If the agent failed because its limit is used up, say until when, and see that its work goes on. Else False."""
+        self.progress("checking its limits")
+        found = SETUP.used_up(account_of(self.agent), error)
+        if not found:
+            return False
+        if job["holder"].get("stopped"):
+            self.say("user", f"{name_of(self.agent)} stopped.", "info", sender="bridge")
+            return True
+        limit, until = found
+        account = account_of(self.agent)
+        RESTING[account] = {"until": until, "since": time.time(), "who": (SETUP.tools.get(account) or {}).get("account")}
+        me = name_of(self.agent)
+        said = f"{me} is resting until {clock_text(until)}. Its usage limit{f' ({limit})' if limit else ''} is used up."
+        heir = self.heir(job, limit=True)
+        if heir:
+            keep_for(self.pid, self.agent)
+            self.say("user", f"{said} {name_of(heir)} takes over until then.", "info", sender="bridge")
+            self.worker.lane(heir).deliver(self.take_over(job))
+            return True
+        # Nobody else can: the work waits for whoever is back first.
+        who, left = self.agent, {**job, "task": job.get("task") or job["text"]}
+        if job["relay"] and job["how"] != "only" and not job.get("step"):
+            team = [a for a in team_of(read_project(self.pid) or {}) if not job["group"] or a in job["group"]]
+            who = min([self.agent] + [a for a in team if self.may_replace(a) and resting(a)], key=resting)
+        if who != self.agent:
+            keep_for(self.pid, self.agent)
+            left = self.take_over(job)
+        keep_for(self.pid, who, left)
+        then = "It goes on by itself then." if who == self.agent else f"{name_of(who)} goes on by itself at {clock_text(resting(who))}."
+        self.say("user", f"{said} {then}", "info", sender="bridge")
+        return True
+
+    def may_replace(self, other):
+        """The app never moves work to another account of the same kind to get around a limit."""
+        return spec_of(other)["kind"] != spec_of(self.agent)["kind"]
 
     def took(self, text):
         """Take the messages the agent says it dealt with ([TOOK n]) out of the queue."""
@@ -1425,11 +1549,11 @@ class Lane:
                 text += "\n" + LIVE_TEAM
             return "live" if steer and steer(text, job) else "queued"
 
-    def heir(self, job):
+    def heir(self, job, limit=False):
         """Who finishes this agent's work when it fails, so the user doesn't have to restart the team. None if nobody can."""
         if job.get("step") or not job["relay"] or job["how"] == "only":
             return None
-        return next(iter(self.others(group=job["group"])), None)
+        return next((a for a in self.others(group=job["group"]) if not limit or self.may_replace(a)), None)
 
     def say(self, to, text, kind="message", sender=None, live=False, changed=None, made=None):
         return add_message(self.pid, sender or self.agent, to, text, kind=kind, live=live, changed=changed, made=made)
@@ -1442,7 +1566,7 @@ class Lane:
         """The teammates that can work (only those in group, if given), starting with the one whose turn is next."""
         team = [a for a in team_of(p or read_project(self.pid) or {}) if not group or a in group]
         i = team.index(self.agent) + 1 if self.agent in team else 0
-        return [a for a in team[i:] + team[:i] if a != self.agent and a not in self.worker.out]
+        return [a for a in team[i:] + team[:i] if a != self.agent and a not in self.worker.out and not resting(a)]
 
     def rules(self, mode, others=None):
         others = self.others() if others is None else others
@@ -1562,6 +1686,9 @@ class Lane:
             self.worker.ends.append(None)
             self.say("user", f"{name_of(agent)} stopped.", "info", sender="bridge")
             return
+        back = [] if others or not job["relay"] or only else self.others(group=job["group"])
+        if back:  # it began alone, as the others were resting. One is back, so it can check the result.
+            others, names, relay = back, [AGENTS[a] for a in back], True
         if reply and reply == job.get("passed"):  # its teammate has this reply already
             return
         if self.move(job, reply):
@@ -1591,7 +1718,7 @@ class Lane:
             self.pass_on(job, others[0], f"{reply}\n\n{facts or ''}\n{ANSWER_IT.format(ask=ASK_MARK)}",
                          shown=reply, changed=changed)
             return
-        done = question is None and reply.rstrip().endswith(DONE_MARK)
+        done = question is None and (reply.rstrip().endswith(DONE_MARK) or bool(back))
         if question:
             self.worker.ends.append("question")
             self.say("user", reply, "question", changed=changed, made=self.worker.made(self, reply))
@@ -1675,7 +1802,11 @@ class Lane:
         """Run the agent. If only the connection fails, try again a few times instead of leaving the work undone."""
         for seconds in (*TRY_AGAIN, None):
             try:
-                return run_agent(self.agent, project, system, message, job["holder"], self.progress, job["mode"])
+                reply = run_agent(self.agent, project, system, message, job["holder"], self.progress, job["mode"])
+                rest = resting(self.agent) and RESTING.get(account_of(self.agent))
+                if rest and self.started > rest["since"] and not job["holder"].get("stopped"):
+                    rest["until"] = 0  # it works again, for example after more credits were bought
+                return reply
             except Exception as e:
                 if seconds is None or job["holder"].get("stopped") or not OFFLINE.search(str(e)):
                     raise
@@ -1857,6 +1988,21 @@ class ProjectWorker:
     def unqueue(self, done):
         update_project(self.pid, lambda p: p.update({"queue": [x for x in p.get("queue") or [] if x["n"] not in done]}))
 
+    def back(self, agent, jobs):
+        """A resting agent can work again: go on with what it left."""
+        self.out.discard(agent)
+        add_message(self.pid, "bridge", "user", f"{name_of(agent)} is back{' and goes on with its work' if jobs else ''}.", kind="info")
+        for job in jobs:
+            if job.get("step"):
+                try:
+                    self.steps.resume()
+                except (ValueError, OSError):
+                    pass  # it is finished, or going on already
+                continue
+            if not self.size:  # the app was closed meanwhile
+                self.budget(None, job["mode"])
+            self.lane(agent).put({**job, "text": RESTED + job["text"].removeprefix(RESTED), "holder": {"proc": None}})
+
     def next(self):
         """Nobody is working: start with the oldest message that waits in the queue. False if there is none."""
         with self.turn:
@@ -1942,11 +2088,12 @@ class ProjectWorker:
 
     def first(self, team):
         """Who reads a message to the whole team first: one that is working, else the first that isn't a small local model."""
-        return next((a for a in team if self.lane(a).job is not None), self.able(team))
+        return next((a for a in team if self.lane(a).job is not None and not resting(a)), self.able(team))
 
     @staticmethod
     def able(team):
-        return ([a for a in team if spec_of(a).get("service") not in LOCAL] + team)[0]
+        awake = [a for a in team if not resting(a)] or sorted(team, key=resting)
+        return ([a for a in awake if spec_of(a).get("service") not in LOCAL] + awake)[0]
 
     def submit(self, target, sender, text, relay, max_hops, mode, files=None, fresh=False):
         """Send a message. target: "team" (they decide who does what), "all" (everyone starts at once),
@@ -1959,7 +2106,7 @@ class ProjectWorker:
         if target == "team":
             targets, how = [self.able(team) if fresh else self.first(team)], "decide"
         elif target in ("all", "both"):
-            targets, how = team, "together"
+            targets, how = [a for a in team if not resting(a)] or [self.able(team)], "together"
         elif isinstance(target, list):
             targets, group, how = target, target, "together" if len(target) > 1 else "only"
         else:
@@ -2186,6 +2333,8 @@ class Handler(BaseHTTPRequestHandler):
             p["working"] = w.working() if w else []
             p["research"] = research.view(p, w)
             p.pop("research_dirs", None)
+            left = p.get("resting") or {}
+            p["resting"] = {a: {"until": resting(a), "waits": bool((left.get(a) or {}).get("jobs"))} for a in p["team"] if resting(a)}
             self.send_json(p)
         else:
             self.send_json({"error": "not found"}, 404)
@@ -2460,6 +2609,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({"ok": True})
             if action == "stop":
                 agent = data.get("agent") if data.get("agent") in AGENTS else None
+                drop_kept(pid, agent)
                 worker_for(pid).stop(agent)
                 add_message(pid, "bridge", "user",
                             f"Stop requested{f' for {AGENTS[agent]}' if agent else ''}.", kind="info")
@@ -2710,6 +2860,7 @@ def main():
         PHONE.start(PhoneHandler)
     url = f"http://{host}:{port}"
     print(f"Agent Bridge is running at {url}  (data in {HOME})")
+    watch_resting()
     if headless:
         SETUP.check_all()
     else:
